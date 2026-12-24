@@ -1073,12 +1073,13 @@ impl crate::game::ServerGame<'_> {
                     match target {
                         Target::Player => g.stop_riding(lp),
                         Target::Mob(rider) => g.dismount_mob(lp, rider),
-                        Target::Bolt(rider) => {
-                            if let Some(actor) = g.mint_wire_actor(lp, rider) {
-                                let _ = g.stop_riding_actor(lp, actor, true);
+                        _ => {
+                            if let (Some(rider), Some(vehicle)) =
+                                (target.entity_id(), vehicle.entity_id())
+                            {
+                                g.dismount_entity(lp, rider, vehicle);
                             }
                         }
-                        _ => {}
                     }
                     Some(vehicle_name)
                 })
