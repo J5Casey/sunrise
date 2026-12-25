@@ -985,6 +985,15 @@ impl ServerGame<'_> {
         let (spot, pose) = self.mount_player_dismount(lp, &mount, lp.common.pl.yaw, p);
         set_down_player(lp, spot, pose);
     }
+    /// Where the mob `mount` lets `rider` off; either may be lent out of the mob list.
+    pub(in crate::game::server_side) fn mount_dismount(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        (mount, base): (&Mob, &EntityBase),
+        rider: &Rider,
+    ) -> Vec3 {
+        dismount_location(&Mount::of(mount, base), rider, &GameDismountWorld(self, lp)).0
+    }
     /// Where `mount` lets a player in `p` facing `yaw` off, and the pose they take there.
     pub(in crate::game::server_side) fn mount_player_dismount(
         &self,
@@ -1478,16 +1487,20 @@ pub struct Rider {
     pub main_arm_left: bool,
 }
 impl Rider {
-    /// The mob `m` facing `yaw`: `LivingEntity.getDismountPoses` is standing alone.
+    /// The mob `m` facing `yaw`.
     pub(in crate::game) fn mob(m: &Mob, yaw: f32) -> Self {
+        Self::standing([m.width(), m.height()], m.eye_height() as f32, yaw)
+    }
+    /// A right-handed rider that is no player: `LivingEntity.getDismountPoses` is standing alone.
+    pub(in crate::game) fn standing([width, height]: [f32; 2], eye_height: f32, yaw: f32) -> Self {
         let standing = Dimensions {
-            width: m.width(),
-            height: m.height(),
-            eye_height: m.eye_height() as f32,
+            width,
+            height,
+            eye_height,
         };
         Self {
             yaw,
-            width: standing.width,
+            width,
             poses: vec![(Pose::Standing, standing)],
             main_arm_left: false,
         }
@@ -1561,7 +1574,8 @@ pub fn dismount_location(
     if equine::is_equine(mount.species) {
         return horse_dismount_location(mount, rider, world);
     }
-    if sunrise_sim::mobs::drops::is_animal(mount.species) {
+    // `HappyGhast` takes `Entity`'s rule back from `Animal`.
+    if sunrise_sim::mobs::drops::is_animal(mount.species) && mount.species != Species::HappyGhast {
         return animal_dismount_location(mount, rider, world);
     }
     // Entity.getDismountLocationForPassenger: on top of the vehicle's box.

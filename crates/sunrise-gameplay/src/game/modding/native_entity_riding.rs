@@ -5,6 +5,7 @@ use super::{
     actors::ActorRef,
     boarding::PlayerVehicleRidePolicy,
     commands::Target,
+    mounts::Rider,
     mounts_common::steering_item,
     ride_transitions::{RideCause, ServerRidePolicy, VanillaRidePolicy, occupant_kind},
 };
@@ -12,6 +13,7 @@ use core::ops::ControlFlow;
 use mod_api::{
     EntityReadError, EntityRef, Incarnation, LeashHolder, LivingRef, StartRidingRefusal,
 };
+use sunrise_core::geometry::Vec3;
 use sunrise_gameplay_common::game::commands_common::target_id;
 use sunrise_gameplay_common::game::native_entity_refs_common::store_family;
 use sunrise_gameplay_common::game::transactions::entities::EntityRemovalGameExt as _;
@@ -105,7 +107,7 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// The occupant a command target names now: the acting player, a guest's body, or an entity by wire id.
-    fn riding_target_occupant(
+    pub(in crate::game) fn riding_target_occupant(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         t: Target,
@@ -359,6 +361,7 @@ impl crate::game::ServerGame<'_> {
         let id = vehicle.id().get();
         let at = match self.native_entity_target(lp, passenger.entity())? {
             Target::Mob(rider) => self.mob_dismount_point(lp, id, rider),
+            Target::Stand(rider) => self.stand_dismount_point(lp, id, rider),
             Target::Player => {
                 self.player_dismount_point(lp, id, lp.common.pl.yaw, lp.common.pl.player.as_ref()?)
             }
@@ -765,13 +768,54 @@ impl crate::game::ServerGame<'_> {
         lp.common.lv.store.riding().vehicle_of(rider).is_none()
     }
 
-    /// `Entity.stopRiding` for a rider that is neither a player nor a mob: off
-    /// `vehicle`, where it stands.
+    /// An armor stand's box as the search of a dismount reads it: standing is its only pose.
+    fn stand_rider(&self, lp: &crate::game::server_side::ServerTurn, id: u32) -> Option<Rider> {
+        let key = self.riding_wire_key(lp, id)?;
+        let stand = lp.common.lv.bodies.armor_stands.get(key)?;
+        let vanilla = stand.default_dimensions();
+        let [width, height, eye_height] = stand
+            .size_answer
+            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
+            .unwrap_or(vanilla);
+        let yaw = lp.common.lv.store.base(key)?.yaw;
+        Some(Rider::standing([width, height], eye_height, yaw))
+    }
+
+    /// Where `vehicle` lets the armor stand `rider` off; none for one with no rule but `Entity`'s.
+    fn stand_dismount_point(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        vehicle: u32,
+        rider: u32,
+    ) -> Option<Vec3> {
+        let stand = self.stand_rider(lp, rider)?;
+        let key = self.riding_wire_key(lp, vehicle)?;
+        if lp.common.lv.bodies.boats.contains(key) {
+            return Some(self.boat_dismount(lp, key, &stand).0);
+        }
+        if let Some((_, mount, base)) = self.mob_and_base(lp, vehicle) {
+            return Some(self.mount_dismount(lp, (mount, base), &stand));
+        }
+        self.stand_cart_dismount(lp, vehicle, [stand.width, stand.poses[0].1.height])
+    }
+
+    /// `stopRiding` for a rider that is neither a player nor a mob: `LivingEntity.dismountVehicle`
+    /// sets an armor stand down, any other entity stays where it sat.
     pub(in crate::game::server_side) fn dismount_entity(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         id: u32,
         vehicle: u32,
+    ) {
+        self.dismount_entity_at(lp, id, vehicle, None);
+    }
+
+    fn dismount_entity_at(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        id: u32,
+        vehicle: u32,
+        removed_y: Option<f64>,
     ) {
         let (Some(rider), Some(vehicle_at)) =
             (self.level_actor(lp, id), self.level_occupant(lp, vehicle))
@@ -781,9 +825,52 @@ impl crate::game::ServerGame<'_> {
         let Some(rider_at) = self.level_occupant(lp, id) else {
             return;
         };
-        if lp.common.lv.store.riding().vehicle_of(rider_at) == Some(vehicle_at) {
-            let _ = self.stop_riding_actor(lp, rider, false);
+        if lp.common.lv.store.riding().vehicle_of(rider_at) != Some(vehicle_at)
+            || !matches!(self.stop_riding_actor(lp, rider, false), Ok(true))
+        {
+            return;
         }
+        let Some(stand) = self.riding_entity_ref(lp, rider_at) else {
+            return;
+        };
+        let Some(body) = self.stand_rider(lp, id) else {
+            return;
+        };
+        let (width, height) = (body.width, body.poses[0].1.height);
+        // `dismountVehicle` also searches around the rider's own feet when the mount is in a portal.
+        let free_y = removed_y.or_else(|| {
+            let vehicle = self.riding_entity_ref(lp, vehicle_at)?;
+            let at = self.entity_position(lp, vehicle)?;
+            let block = self.block_name(lp, at.map(|n| n.floor() as i32));
+            self.named_block_in_tag("minecraft:portals", &block)
+                .then_some(at[1])
+        });
+        let point = if let Some(y) = free_y {
+            let Some(base) = rider_at
+                .entity_key()
+                .and_then(|k| lp.common.lv.store.base(k))
+            else {
+                return;
+            };
+            self.common
+                .removed_vehicle_dismount_point(
+                    &lp.common,
+                    base.position(),
+                    width.into(),
+                    height.into(),
+                    y,
+                )
+                .components()
+        } else {
+            let Some(point) = self
+                .riding_entity_ref(lp, vehicle_at)
+                .and_then(|v| self.entity_dismount_location(lp, v, LivingRef::new(stand)))
+            else {
+                return;
+            };
+            point
+        };
+        let _ = self.entity_set_pos(lp, stand, point);
     }
 
     /// `Entity.setRemoved`: stop each direct passenger in list order, not
@@ -823,7 +910,7 @@ impl crate::game::ServerGame<'_> {
                     };
                     match self.riding_family(lp, rider) {
                         Some(Family::Mob) => self.dismount_mob_from_removed_vehicle(lp, id, y),
-                        _ => self.dismount_entity(lp, id, vehicle),
+                        _ => self.dismount_entity_at(lp, id, vehicle, Some(y)),
                     }
                 }
             }
@@ -2299,6 +2386,138 @@ pub mod tests {
     pub(in crate::game::server_side) fn assert_near(at: [f64; 3], expected: [f64; 3]) {
         let near = at.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-4);
         assert!(near, "{at:?} is not {expected:?}");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn riding_stand_uses_standing_clearance_and_nonliving_riders_stay_put() {
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                game.ui.registries.permission = 4;
+                lay_floor(game, lp);
+                let rail = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:rail")
+                    .unwrap();
+                lp.common.lv.world.set(0, 64, 0, rail).unwrap();
+                let at = Vec3::new(0.5, 64.0625, 0.5);
+                let seat = Vec3::new(0.5, 64.1875, 0.5);
+                let cart = add_cart(game, lp, 100, at);
+                let stand = add_stand(game, lp, 101, seat);
+                assert!(game.entity_start_riding(lp, stand, cart, true).is_ok());
+                assert!(
+                    game.run_command(lp, "ride @e[type=minecraft:armor_stand,limit=1] dismount")
+                );
+                assert_eq!(game.entity_position(lp, stand), Some([0.5, 64.0, -0.5]));
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                lp.common.lv.world.set(0, 65, -1, stone).unwrap();
+                assert_eq!(get_off(game, lp, stand, cart), [0.5, 64.0, 1.5]);
+                let key = game.riding_wire_key(lp, 101).unwrap();
+                lp.common.lv.bodies.armor_stands.get_mut(key).unwrap().small = true;
+                assert_eq!(get_off(game, lp, stand, cart), [0.5, 64.0, -0.5]);
+                let boat = add_boat(game, lp, 102, "oak", seat, 0.0);
+                assert_near(get_off(game, lp, stand, boat), [0.5, 64.0, 1.59728]);
+                assert!(game.entity_start_riding(lp, boat, cart, true).is_ok());
+                let before = game.entity_position(lp, boat).unwrap();
+                assert!(game.entity_stop_riding(lp, boat));
+                assert_eq!(game.entity_position(lp, boat), Some(before));
+            })
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn riding_stand_finds_free_space_when_vehicle_is_removed() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.with_turn(|game, lp| {
+                lay_floor(game, lp);
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                lp.common.lv.world.set(1, 64, 0, stone).unwrap();
+                let cart = add_cart(game, lp, 100, Vec3::new(0.5, 64.25, 0.5));
+                let stand = add_stand(game, lp, 101, Vec3::new(0.875, 64.0, 0.5));
+                assert!(game.entity_start_riding(lp, stand, cart, true).is_ok());
+                assert!(game.entity_discard(lp, cart));
+                assert_near(game.entity_position(lp, stand).unwrap(), [0.75, 64.25, 0.5]);
+            })
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn riding_positions_use_immediate_vehicle_in_data_and_chunk_passengers() {
+        use sunrise_core::nbt::Tag;
+        use sunrise_sim::save::doubles;
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                game.ui.registries.permission = 4;
+                lay_floor(game, lp);
+                let boat = add_boat(game, lp, 100, "oak", Vec3::new(2.5, 64.0, 2.5), 0.0);
+                let cart = add_cart(game, lp, 101, Vec3::new(2.75, 64.5, 2.7));
+                let pig = add_mob(game, lp, 102, "minecraft:pig", Vec3::new(2.1, 64.625, 2.2));
+                let stand = add_stand(game, lp, 103, Vec3::new(3.0, 65.0, 3.0));
+                for (rider, vehicle) in [(cart, boat), (pig, boat), (stand, cart)] {
+                    assert!(game.entity_start_riding(lp, rider, vehicle, true).is_ok());
+                }
+                // Boarding immediately moves the pig to the second boat seat.
+                let [x, pig_y, z] = game.entity_position(lp, pig).unwrap();
+                assert_ne!([x, z], [2.5, 2.5]);
+                let expected = [
+                    doubles(&[2.5, 64.5, 2.5]),
+                    doubles(&[2.5, pig_y, 2.5]),
+                    doubles(&[2.75, 65.0, 2.7]),
+                ];
+                for (rider, pos) in [cart, pig, stand].into_iter().zip(&expected) {
+                    let target = game.native_entity_target(lp, rider).unwrap();
+                    for include_id in [false, true] {
+                        let tag = game.entity_tag_in_level(lp, target, include_id).unwrap();
+                        assert_eq!(tag.get("Pos"), Some(pos));
+                    }
+                }
+                assert!(game.run_command(
+                    lp,
+                    "data get entity @e[type=minecraft:armor_stand,limit=1] Pos"
+                ));
+                assert_eq!(game.entity_position(lp, cart), Some([2.75, 64.5, 2.7]));
+                let keys = std::collections::HashSet::from([(0, 0)]);
+                let mut chunks = game.entity_chunks(lp, &keys, true);
+                let root = chunks.pop().unwrap().1.pop().unwrap();
+                let Some(Tag::List(seats)) = root.get("Passengers") else {
+                    panic!("missing boat seats")
+                };
+                assert_eq!(seats[0].get("Pos"), Some(&expected[0]));
+                assert_eq!(seats[1].get("Pos"), Some(&expected[1]));
+                let Some(Tag::List(top)) = seats[0].get("Passengers") else {
+                    panic!("missing cart passenger")
+                };
+                assert_eq!(top[0].get("Pos"), Some(&expected[2]));
+                game.spawn_loaded_entity(lp, (0, 0), root);
+                let saved = game.entity_chunks(lp, &keys, false);
+                let Some(Tag::List(seats)) = saved[0].1[0].get("Passengers") else {
+                    panic!("missing reloaded seats")
+                };
+                assert_eq!(seats.len(), 2);
+                assert_eq!(seats[0].get("Pos"), Some(&expected[0]));
+                let Some(Tag::List(top)) = seats[0].get("Passengers") else {
+                    panic!("missing reloaded cart passenger")
+                };
+                // The reloaded cart now has the boat's horizontal coordinates.
+                assert_eq!(top[0].get("Pos"), Some(&doubles(&[2.5, 65.0, 2.5])));
+            })
+        });
     }
 
     #[test]

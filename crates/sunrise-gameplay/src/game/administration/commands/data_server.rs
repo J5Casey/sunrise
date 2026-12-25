@@ -1614,6 +1614,9 @@ impl crate::game::ServerGame<'_> {
         if let Some(key) = super::target_id(t).and_then(|id| entity_key(lp, id)) {
             self.save_live_portal_cooldown(lp, key, &mut tag);
         }
+        if let Some(rider) = self.riding_target_occupant(lp, t) {
+            crate::game::server_side::entity_io::save_rider_position(self, lp, rider, &mut tag);
+        }
         // `Entity.saveWithoutId` writes `Tags` from the live set, only when nonempty.
         if let Tag::Compound(c) = &mut tag {
             match self.live_tag_set(lp, t).filter(|set| !set.is_empty()) {
