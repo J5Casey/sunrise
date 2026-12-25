@@ -1044,12 +1044,8 @@ impl ServerGame<'_> {
         yaw: f32,
         player: &PlayerMotion,
     ) -> Vec3 {
-        if mount.species() == Species::HappyGhast {
-            on_top(mount, base)
-        } else {
-            self.mount_player_dismount(lp, &Mount::of(mount, base), yaw, player)
-                .0
-        }
+        self.mount_player_dismount(lp, &Mount::of(mount, base), yaw, player)
+            .0
     }
     /// Where `stop_riding` sets a player in `p` facing `yaw` down off `vehicle`: None when `vehicle` is no boat, cart or mob.
     pub(in crate::game::server_side) fn player_dismount_point(
@@ -1068,9 +1064,6 @@ impl ServerGame<'_> {
             return Some(self.cart_player_dismount_target(lp, key));
         }
         let (mount, base) = mob_body(lp, key)?;
-        if mount.species() == Species::HappyGhast {
-            return Some(on_top(mount, base));
-        }
         Some(
             self.mount_player_dismount(lp, &Mount::of(mount, base), yaw, p)
                 .0,

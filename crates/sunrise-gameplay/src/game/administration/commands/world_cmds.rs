@@ -2,6 +2,7 @@
 //! `/particle`, `/attribute`, `/ride` and `/spreadplayers`.
 use super::{Arg, Context, R, Target, err, wrap_degrees};
 use crate::game::living_attributes::AttributeWrite;
+use crate::game::mounts::Rider;
 use crate::game::server_side::native_mob_refs::mob_row;
 use sunrise_core::geometry::trig;
 use sunrise_core::random::RandomSource;
@@ -1393,13 +1394,15 @@ impl crate::game::ServerGame<'_> {
         {
             return Some(self.boat_mob_dismount_target(lp, key, mob, mob_base.yaw));
         }
-        self.horse_dismount_point(lp, v, rider)
-            .or_else(|| self.cart_dismount_point(lp, v, rider))
-            .or_else(|| {
-                // Entity.getDismountLocationForPassenger: on top of the vehicle.
-                let (vehicle, vehicle_base) = mob_row(lp, v)?;
-                Some(super::super::mounts::on_top(vehicle, vehicle_base))
-            })
+        if let Some((mount, base)) = mob_row(lp, v) {
+            let synced = sunrise_sim::mobs::mob_synced_ref(store, self.mob_key_by_id(lp, rider)?)?;
+            let rider = Rider {
+                main_arm_left: synced.main_arm_left(),
+                ..Rider::mob(mob, mob_base.yaw)
+            };
+            return Some(self.mount_dismount(lp, (mount, base), &rider));
+        }
+        self.cart_dismount_point(lp, v, rider)
             .or_else(|| self.seat(lp, v).map(|seat| seat.dismount()))
     }
 
