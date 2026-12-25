@@ -218,10 +218,11 @@ fn is_passenger(lp: &ServerTurn, n: i32) -> bool {
 fn a_mob_leaves_an_item_it_rides_and_one_that_despawns() {
     for despawns in [false, true] {
         scene(|game, lp| {
-            let age = if despawns { 5999 } else { 0 };
+            let age = if despawns { 5998 } else { 0 };
             let nbt = format!("Age:{age}s,Item:{{id:\"minecraft:stone\",count:1}}");
             summon(game, lp, VEHICLE, "item", &nbt);
             assert!(ride(game, lp, RIDER));
+            game.tick_entities_walk(lp, true).unwrap();
             if despawns {
                 game.tick_entities_walk(lp, true).unwrap();
                 assert!(key(lp, VEHICLE).is_none(), "the item despawned");
@@ -274,10 +275,11 @@ fn an_older_rider_gets_off_in_the_tick_its_vehicle_goes() {
 fn a_mob_that_sits_below_its_vehicles_feet_gets_off_at_their_height() {
     let seat = |lp: &ServerTurn| position(lp, SECOND).y;
     scene(|game, lp| {
-        let nbt = "Age:5999s,Item:{id:\"minecraft:stone\",count:1}";
+        let nbt = "Age:5998s,Item:{id:\"minecraft:stone\",count:1}";
         summon(game, lp, VEHICLE, "item", nbt);
         summon(game, lp, SECOND, "zombie", "NoAI:1b,IsBaby:0b");
         assert!(ride(game, lp, SECOND));
+        game.tick_entities_walk(lp, true).unwrap();
         assert!((seat(lp) - 69.55).abs() < 1.0e-6, "{}", seat(lp));
         game.tick_entities_walk(lp, true).unwrap();
         assert!(key(lp, VEHICLE).is_none(), "the item despawned");
@@ -289,6 +291,7 @@ fn a_mob_that_sits_below_its_vehicles_feet_gets_off_at_their_height() {
             summon(game, lp, VEHICLE, kind, nbt);
             summon(game, lp, SECOND, "zombie", "NoAI:1b,IsBaby:0b");
             assert!(ride(game, lp, SECOND));
+            game.tick_entities_walk(lp, true).unwrap();
             let from = seat(lp).max(position(lp, VEHICLE).y);
             assert!(game.run_command(lp, &format!("kill @e[type={kind}]")));
             assert!(key(lp, VEHICLE).is_none(), "the {kind} is gone");
