@@ -2097,7 +2097,7 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
         let (_, entity) =
             decode_block_entity_for_block(&tag("test:machine"), block, &Default::default())
                 .unwrap();
-        assert!(entity.fits(block));
+        assert!(entity.fits(block, block));
         assert_eq!(entity.id(), "test:machine");
         let crate::containers::BlockEntity::Mod(m) = entity else {
             panic!("not native");
@@ -2619,7 +2619,7 @@ fn copper_golem_statue_keeps_the_golem_name() {
     ] {
         // Scraping and waxing swap the block, so every stage keeps the entity.
         let entity = BlockEntity::for_block(block).expect(block);
-        assert!(entity.fits(block), "{block}");
+        assert!(entity.fits(block, block), "{block}");
         let BlockEntity::CopperGolemStatue(_) = entity else {
             panic!("{block}: not a statue");
         };

@@ -266,7 +266,7 @@ impl crate::game::ClientGame<'_> {
             && lp.common.lv.world.block_entities.stateful_entity(state.0)
             && matches!(
                 lp.common.lv.world.block_entities.get(&pos),
-                Some(e @ BlockEntity::Mod(_)) if e.fits(&name)
+                Some(e @ BlockEntity::Mod(_)) if e.fits(&name, &name)
             )
         {
             return;
@@ -279,15 +279,10 @@ impl crate::game::ClientGame<'_> {
                 if let BlockEntity::PotentSulfur(sulfur) = &mut entity {
                     sulfur.eruption_tick = self.level_data.game_time;
                 }
-                let same = lp
-                    .common
-                    .lv
-                    .world
-                    .block_entities
-                    .get(&pos)
-                    .is_some_and(|e| {
-                        e.id() == entity.id() && !(other_block && matches!(e, BlockEntity::Mod(_)))
-                    });
+                let same = !other_block
+                    && (lp.common.lv.world.block_entities)
+                        .get(&pos)
+                        .is_some_and(|e| e.id() == entity.id());
                 if same {
                     return;
                 }

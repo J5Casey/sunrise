@@ -1647,7 +1647,7 @@ impl LevelAccess for GameLevel<'_> {
         let key = (pos.x, pos.y, pos.z);
         let previous = self.world.block_entities.get(&key);
         let previous_present = previous.is_some();
-        let previous_fits = previous.is_some_and(|existing| existing.fits(name));
+        let previous_fits = previous.is_some_and(|existing| existing.fits(name, name));
         if let Some((key, mut entity)) = sunrise_sim::save::decode_block_entity_replacing(
             &tag,
             name,
@@ -1691,7 +1691,7 @@ impl LevelAccess for GameLevel<'_> {
             return;
         };
         let incompatible = match self.world.block_entities.get(&key) {
-            Some(existing) if existing.fits(&block.name) => return,
+            Some(existing) if existing.fits(&block.name, &block.name) => return,
             Some(_) => true,
             None => false,
         };
