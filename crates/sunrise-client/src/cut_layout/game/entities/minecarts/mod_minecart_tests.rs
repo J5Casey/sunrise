@@ -18,7 +18,7 @@ use sunrise_sim::store::key::EntityKey;
 
 /// Four carts: `sorter` overrides everything a subclass can, `relay` only its drop, `loose`
 /// leaves its item to the mod's code, and `crate`'s item names a block too.
-const FILES: [(&str, &str); 8] = [
+pub(super) const FILES: [(&str, &str); 8] = [
     (
         "item/crate_cart.json",
         r#"{"template":"minecraft:stick","block":"minecraft:gold_block"}"#,
@@ -77,7 +77,7 @@ fn carts(lp: &ServerTurn) -> Vec<(u32, EntityKey)> {
 }
 
 /// The one cart in the level: its wire id, key and entity type.
-fn only_cart(lp: &ServerTurn) -> (u32, EntityKey, &'static str) {
+pub(super) fn only_cart(lp: &ServerTurn) -> (u32, EntityKey, &'static str) {
     let [(id, key)] = carts(lp)[..] else {
         panic!("expected one cart");
     };
@@ -92,7 +92,7 @@ fn only_cart(lp: &ServerTurn) -> (u32, EntityKey, &'static str) {
 }
 
 /// Takes every cart and item entity out of the level, with what a killed cart spills.
-fn clear(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+pub(super) fn clear(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
     game.run_command(lp, "kill @e[type=!player]");
     assert!(carts(lp).is_empty());
     game.run_command(lp, "kill @e[type=item]");
@@ -111,7 +111,7 @@ fn named(item: &str) -> ItemStack {
 }
 
 /// What lies on the ground: each item entity's stack.
-fn ground(lp: &ServerTurn) -> Vec<ItemStack> {
+pub(super) fn ground(lp: &ServerTurn) -> Vec<ItemStack> {
     let items = lp.common.lv.bodies.items.iter();
     items.map(|(_, item)| item.stack.clone()).collect()
 }

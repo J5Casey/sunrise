@@ -1246,7 +1246,9 @@ own keys are refused on a minecart, and the keys in the table on any other type.
 
 The cart is saved with its chunk under its own id, `/summon <id>:<name>` makes one, `@e[type=<id>:<name>]` finds it and
 `/data` reads and writes it as a hopper minecart. It has the hopper minecart's row in `entity-types.json` and its model
-and texture. A code mod reaches it as it reaches vanilla's carts, through `MinecartRef` and entity attachments.
+and texture. A code mod reaches it as it reaches vanilla's carts, through `MinecartRef` and entity attachments, and its
+[entity part](../concepts/parts/entity-parts-and-mob-goals.md#items-a-container-entity-moves) can refuse items the game
+would move into or out of it.
 
 A living type may set optional `shadow_radius` and `shadow_strength` next to `template`:
 `{ "template": "minecraft:zombie", "shadow_radius": 0.2, "shadow_strength": 0.6 }`.
