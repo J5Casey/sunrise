@@ -237,6 +237,7 @@ sunrise-client cut_layout::game::server_side::commands::data::finalize_marker_te
 sunrise-client cut_layout::game::server_side::commands::data::finalize_marker_tests::a_summoned_mob_ignores_a_typed_finalize_marker lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::loot_table_tests::data_commands_on_an_unopened_loaded_chest_survive_a_save_and_reload lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::mod_block_entity_tests::actual_data_commands_preserve_same_mod_entity_runtime_state lib daily resources
+sunrise-client cut_layout::game::server_side::commands::data::mod_block_entity_tests::commands_load_invalid_item_rows_as_vanilla lib daily resources
 sunrise-client cut_layout::game::server_side::commands_server::data::modern_literal_tests::admitted_modern_literals_reach_actual_storage_as_typed_tags lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::orb_uuid_tests::saved_orb_uuid_comes_from_registered_identity_without_or_despite_raw lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::residency_tests::data_edits_keep_hit_cooldown_separate_from_saved_immunity lib daily resources

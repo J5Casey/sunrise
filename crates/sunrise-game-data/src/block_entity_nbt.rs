@@ -435,11 +435,10 @@ fn items(tag: Option<&Tag>, size: usize, stack: &dyn Fn(&Tag) -> Option<Tag>) ->
     let mut slots: Vec<Option<Tag>> = vec![None; size];
     if let Some(Tag::List(list)) = tag {
         for entry in list {
-            let (Some(slot), Some(item)) = (int(entry.get("Slot")), stack(entry)) else {
-                continue;
-            };
-            if (0..size as i32).contains(&slot) {
-                slots[slot as usize] = Some(item);
+            if let Some(cell) = saved_item_slot(entry).and_then(|slot| slots.get_mut(slot))
+                && let Some(item) = stack(entry)
+            {
+                *cell = Some(item);
             }
         }
     }
