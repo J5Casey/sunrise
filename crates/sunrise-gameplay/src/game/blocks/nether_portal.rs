@@ -136,6 +136,18 @@ fn entity_key_here(lp: &crate::game::server_side::ServerTurn, id: u32) -> Option
     }
 }
 
+/// Sort `entries` as `EntityTickList.forEach` visits their entities: in the order they joined.
+fn sort_by_tick_order<T>(
+    lp: &crate::game::server_side::ServerTurn,
+    entries: &mut [T],
+    key: impl Fn(&T) -> EntityKey,
+) {
+    if entries.len() > 1 {
+        let list = lp.common.lv.store.tick_list();
+        entries.sort_by_cached_key(|entry| list.index_of(ServerOccupant::Entity(key(entry))));
+    }
+}
+
 /// Whether entity `id` of the level in place rides another.
 pub(in crate::game::server_side) fn is_passenger(
     lp: &crate::game::server_side::ServerTurn,
@@ -1374,7 +1386,7 @@ impl crate::game::ServerGame<'_> {
     pub fn handle_vehicle_portals(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         self.handle_portals(lp, true, false);
     }
-    /// `Entity.handlePortal` for one pass of the entity-ticking entities in store order: `vehicles` takes the boats and minecarts, `after_move` the kinds that meet blocks before their base tick.
+    /// `Entity.handlePortal` for one pass of the entity-ticking entities in tick order: `vehicles` takes the boats and minecarts, `after_move` the kinds that meet blocks before their base tick.
     pub fn handle_portals(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -1391,11 +1403,12 @@ impl crate::game::ServerGame<'_> {
         let entity_ticking = self.entity_ticking_area(lp);
         let mut present = std::mem::take(&mut self.server.portals.present);
         present.clear();
-        let mut keys = Vec::new();
+        let (mut keys, mut in_portals) = (Vec::new(), Vec::new());
         let tracked = &lp.lv.portal_states.entities;
         for (key, base) in lp.common.lv.store.iter_live_bases() {
             let id = base.id.get();
-            if tracked.contains_key(&id) {
+            let in_portal = tracked.contains_key(&id);
+            if in_portal {
                 present.insert(id);
             }
             let Some(family) = family_of(base) else {
@@ -1410,9 +1423,16 @@ impl crate::game::ServerGame<'_> {
                 |e| { e.is_vehicle() == vehicles && e.portal_after_move() == after_move }
             );
             if in_pass == Some(true) && entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
-                keys.push(key);
+                if in_portal {
+                    in_portals.push(key);
+                } else {
+                    keys.push(key);
+                }
             }
         }
+        // The first traveller in tick order builds a missing Nether exit portal, which the others then find.
+        sort_by_tick_order(lp, &mut in_portals, |&key| key);
+        keys.append(&mut in_portals);
         lp.lv
             .portal_states
             .entities
@@ -1920,7 +1940,7 @@ impl crate::game::ServerGame<'_> {
         }
         // Only the entities in entity-ticking chunks move, so only they can have swept into a portal.
         let entity_ticking = self.entity_ticking_area(lp);
-        let mut inside: Vec<(u32, PortalContact, i32)> = Vec::new();
+        let mut inside: Vec<(EntityKey, u32, PortalContact, i32)> = Vec::new();
         let (game, turn): (&Self, &crate::game::server_side::ServerTurn) = (&*self, &*lp);
         for (key, base) in turn.common.lv.store.iter_live_bases() {
             let Some(family) = family_of(base) else {
@@ -1964,11 +1984,14 @@ impl crate::game::ServerGame<'_> {
             if let Some(contact) =
                 game.swept_portal(turn, from, to, size, crosses_levels, &mut portal_sections)
             {
-                inside.push((id, contact, game.dimension_changing_delay(turn, id)));
+                let delay = game.dimension_changing_delay(turn, id);
+                inside.push((key, id, contact, delay));
             }
         }
         lp.common.lv.portal_sections = portal_sections;
-        for (id, PortalContact { portal, pos, event }, delay) in inside {
+        // The first entity in tick order takes the gateway.
+        sort_by_tick_order(lp, &mut inside, |&(key, ..)| key);
+        for (_, id, PortalContact { portal, pos, event }, delay) in inside {
             if portal == PortalBlock::Gateway {
                 self.pearl_owner_in_gateway(lp, id, pos);
                 // One entity at a time: the gateway cools down for 40 ticks.
