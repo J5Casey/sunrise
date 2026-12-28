@@ -26,6 +26,7 @@ use sunrise_core::fast_hash::FxHashMap;
 use sunrise_core::identifier::Identifier;
 use sunrise_core::json_nbt::{json_to_compound, json_to_tag};
 use sunrise_core::nbt::{Compound, Tag, parse_snbt, snbt_whitespace, validate_component_value};
+use sunrise_core::registry_aliases::{AliasRegistry, target};
 
 pub type Obj = serde_json::Map<String, Value>;
 
@@ -1252,6 +1253,24 @@ pub(super) fn identifier(text: &str, p: &str) -> Result<Identifier, BindError> {
     })
 }
 
+/// An identifier of `registry`, with a registry alias resolved to its entry.
+pub(super) fn entry_identifier(
+    registry: Option<RowRegistry>,
+    text: &str,
+    p: &str,
+) -> Result<Identifier, BindError> {
+    let id = identifier(text, p)?;
+    let aliases = match registry {
+        Some(RowRegistry::BLOCK) => AliasRegistry::Block,
+        Some(RowRegistry::ITEM) => AliasRegistry::Item,
+        _ => return Ok(id),
+    };
+    match target(aliases, id.as_str()) {
+        Some(entry) => identifier(entry, p),
+        None => Ok(id),
+    }
+}
+
 pub(super) fn number(v: &Value, p: &str) -> Result<Number, BindError> {
     match v {
         Value::Number(n) => Ok(n.clone()),
@@ -1708,7 +1727,7 @@ impl<'a> Binder<'a> {
         let Value::String(text) = v else {
             return Err(wrong(p, "an identifier string", v));
         };
-        let id = identifier(text, p)?;
+        let id = entry_identifier(Some(registry), text, p)?;
         self.sources.rows().row(registry, &id).ok_or_else(|| {
             fail(
                 p,
@@ -1737,7 +1756,7 @@ impl<'a> Binder<'a> {
         let Value::String(text) = v else {
             return Err(wrong(p, "an identifier string", v));
         };
-        let id = identifier(text, p)?;
+        let id = entry_identifier(kind.row_registry(), text, p)?;
         if self.entry_exists(kind, &id) {
             Ok(id)
         } else {
@@ -1823,7 +1842,7 @@ impl<'a> Binder<'a> {
             let Value::String(text) = item else {
                 return Err(wrong(&path, "an identifier string", item));
             };
-            let id = identifier(text, &path)?;
+            let id = entry_identifier(kind.row_registry(), text, &path)?;
             match kind.row_registry() {
                 Some(registry) => match self.sources.rows().row(registry, &id) {
                     Some(row) => rows.push(row),
@@ -3002,6 +3021,58 @@ mod read_needs_tests {
     }
 
     const NBT_AND_RELATIONS: LootReadNeeds = LootReadNeeds::ALL;
+
+    #[test]
+    fn a_registry_alias_binds_as_its_entry() {
+        use sunrise_core::registry_aliases::scope;
+        struct Gem;
+        impl RegistryRows for Gem {
+            fn row(&self, registry: RowRegistry, id: &Identifier) -> Option<u32> {
+                (registry == RowRegistry::ITEM && id.as_str() == "demo:gem").then_some(7)
+            }
+            fn has_tag(&self, _: RowRegistry, _: &Identifier, _: u32) -> bool {
+                false
+            }
+        }
+        impl GenerationSources for Gem {
+            fn rows(&self) -> &dyn RegistryRows {
+                self
+            }
+            fn has_entry(&self, _: RegistryKind, _: &Identifier) -> bool {
+                false
+            }
+            fn has_tag(&self, _: RegistryKind, _: &Identifier) -> bool {
+                false
+            }
+            fn has_row_tag(&self, _: RowRegistry, _: &Identifier) -> bool {
+                false
+            }
+            fn has_param_set(&self, _: &Identifier) -> bool {
+                false
+            }
+            fn registered(&self) -> Option<&dyn LootRegistry> {
+                None
+            }
+        }
+        let bind = |item: &str| {
+            let mut named = NamedValues::default();
+            named.insert(
+                NamedFamily::Table,
+                &id("demo:gift"),
+                json!({"pools": [{"rolls": 1, "entries": [{
+                    "type": "minecraft:item", "name": item,
+                    "condition": {"type": "minecraft:match_tool", "predicate": {"items": [item]}}
+                }]}]}),
+            );
+            LootGeneration::bind(&named, &Gem).map(|generation| {
+                let arenas = &generation.arenas;
+                format!("{:?} {:?}", arenas.entries.get(0), arenas.holders.get(0))
+            })
+        };
+        assert!(bind("demo:old_gem").is_err());
+        let _aliases = scope(&[(AliasRegistry::Item, "demo:old_gem", "demo:gem")]);
+        assert_eq!(bind("demo:old_gem").unwrap(), bind("demo:gem").unwrap());
+    }
 
     #[test]
     fn plain_tables_and_predicates_read_nothing_past_live_facts() {

@@ -46,6 +46,38 @@ Use `as_str()` to borrow it, or compare it directly with the full namespaced nam
 the text. A pinned name remains readable across a reload but does not reflect a later publication.
 Persist the name's text, not the key or the snapshot that produced it.
 
+## Rename or merge registered content
+
+When you rename an entry, or move content to another mod's or vanilla's entry, declare an alias for
+the old ID so worlds, data packs and commands that name it keep working:
+
+```rust,ignore
+r.block_alias("old_crate", "crate")?;
+r.item_alias("old_crate", "crate")?;
+r.block_entity_type_alias("old_crate", "crate")?;
+r.item_alias("tin_nugget", "minecraft:iron_nugget")?;
+```
+
+A bare path uses your mod's namespace. Either ID can name another namespace, and the target can be
+vanilla's, any loaded mod's, or another alias. A block, its item and its block entity type are three
+entries, so alias each one you had.
+
+| What names the old ID | What happens |
+| --- | --- |
+| Saved blocks | They load as the target. Properties the target also has keep their values; the rest use its defaults. |
+| Saved items, in containers, players, entities and components | They load as the target with their count and components. |
+| Saved block entities | They load as the target type with all their data. |
+| Commands, tags, recipes, loot tables, statistics and key lookups | They use the target. |
+| Command suggestions, creative tabs and clients | They only see the target. |
+
+The next save writes the target's ID. A chunk or player that is never saved again keeps the old ID on
+disk, so keep the alias for as long as you support worlds from before the rename. IDs inside
+`minecraft:custom_data` or your mod's own saved data aren't rewritten; resolve those through a key
+lookup when you read them. Data map files must name the target.
+
+Startup refuses an alias whose old ID is a registered entry, whose target isn't one, that gives one
+old ID two targets, or that leads back to itself. The error names the mod and the ID.
+
 ## Block states
 
 A `BlockState` is an owned, copyable `BlockKey` paired with a block-local state ordinal. The ordinal

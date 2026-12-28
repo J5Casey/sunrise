@@ -2,7 +2,7 @@
 //!
 //! The reader knows nothing of loot, so every place with an item predicate can share it: it asks a
 //! [`PredicateRegistries`] which names exist and a [`PredicateWorld`] what a tag or a stored stack holds.
-use super::bind::{BindError, BindErrorKind, Obj, at, fail, identifier, number, opt, req, wrong};
+use super::bind::{BindError, BindErrorKind, Obj, at, entry_identifier, fail, identifier, number, opt, req, wrong};
 use super::kinds::RegistryKind;
 use super::location::expected_tag;
 use super::number::int_value;
@@ -493,7 +493,7 @@ impl PredicateReader<'_> {
     }
 
     fn entry(&self, v: &Value, p: &str, registry: RegistryKind) -> Read<Box<str>> {
-        let id = identifier(&string(v, p)?, p)?;
+        let id = entry_identifier(registry.row_registry(), &string(v, p)?, p)?;
         if self.registries.has_entry(registry, &id) {
             return Ok(id.as_str().into());
         }

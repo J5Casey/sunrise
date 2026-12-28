@@ -14,7 +14,12 @@ use crate::{
     registry::{BlockRegistry, BlockStateId},
 };
 use serde_json::Value;
-use sunrise_core::{identifier::Identifier, json_nbt, nbt::Tag};
+use sunrise_core::{
+    identifier::Identifier,
+    json_nbt,
+    nbt::Tag,
+    registry_aliases::{AliasRegistry, target},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParticleOptions {
@@ -36,6 +41,12 @@ pub enum ParticleOptions {
 
 fn id(name: &str) -> Option<String> {
     Some(Identifier::parse(name).ok()?.to_string())
+}
+
+/// The ID of a registry entry, with a registry alias resolved to its entry.
+fn entry_id(registry: AliasRegistry, name: &str) -> Option<String> {
+    let id = id(name)?;
+    Some(target(registry, &id).map_or(id, str::to_owned))
 }
 
 fn integer(value: &Value) -> Option<i32> {
@@ -93,7 +104,10 @@ impl ParticleOptions {
         Some(match ty {
             T::Block | T::BlockMarker | T::FallingDust | T::DustPillar | T::BlockCrumble => {
                 let state = value.get("block_state")?;
-                let name = id(state.as_str().or_else(|| state.get("id")?.as_str())?)?;
+                let name = entry_id(
+                    AliasRegistry::Block,
+                    state.as_str().or_else(|| state.get("id")?.as_str())?,
+                )?;
                 let properties = state["properties"]
                     .as_object()
                     .into_iter()
@@ -104,7 +118,10 @@ impl ParticleOptions {
             }
             T::Item => {
                 let item = value.get("item")?;
-                let name = id(item.as_str().or_else(|| item.get("id")?.as_str())?)?;
+                let name = entry_id(
+                    AliasRegistry::Item,
+                    item.as_str().or_else(|| item.get("id")?.as_str())?,
+                )?;
                 // `Item.CODEC`: "Item must not be minecraft:air".
                 if name == "minecraft:air" {
                     return None;

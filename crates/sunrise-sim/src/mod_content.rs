@@ -34,6 +34,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use sunrise_core::geometry::{Aabb, Axis, ShapeOp, Vec3, VoxelShape};
+use sunrise_core::registry_aliases::{AliasRegistry, RegistryAlias};
 use sunrise_core::{
     nbt,
     nbt::{Compound, JavaString, Limits, Tag},
@@ -814,6 +815,14 @@ impl Known {
             items.extend(o.into_iter().map(|(k, _)| k));
         }
         items.extend(plan.items.iter().map(|i| i.rename.to.clone())); // ORDER-FREE: plan's Vec, set insert
+        // A tag may name an alias: the tag loader resolves it to its entry.
+        for alias in plan.aliases {
+            match alias.registry {
+                AliasRegistry::Block => blocks.insert(alias.from.clone()),
+                AliasRegistry::Item => items.insert(alias.from.clone()),
+                AliasRegistry::BlockEntityType => false,
+            };
+        }
         let keys = |name: &str| -> Result<std::collections::BTreeSet<String>> {
             Ok(match base.join(name).exists() {
                 true => match read_json(&base.join(name))? {
@@ -1484,6 +1493,10 @@ fn stamp(
         serde_json::to_string(inventory)?,
     ];
     parts.push(exe);
+    let aliases = mod_api::__private::registry_alias_declarations();
+    if !aliases.is_empty() {
+        parts.push(format!("aliases {aliases:?}"));
+    }
     // The root links into the base: where it really is, not how this folder reaches it.
     let base = real_base(base)?;
     parts.push(

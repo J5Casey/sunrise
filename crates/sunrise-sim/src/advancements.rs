@@ -1162,7 +1162,7 @@ pub fn id_matches(v: &Value, registry: &str, id: &str, w: &dyn World) -> bool {
         Value::Null => true,
         Value::String(s) => match s.strip_prefix('#') {
             Some(tag) => w.in_tag(registry, &full(tag), id),
-            None => full(s) == id,
+            None => full(s) == id || sunrise_core::registry_aliases::names(registry, s, id),
         },
         Value::Array(a) => a.iter().any(|x| id_matches(x, registry, id, w)),
         _ => false,

@@ -99,6 +99,11 @@ fn state_key(state: &BlockState) -> u64 {
     }
     hasher.finish()
 }
+fn alias_target(name: &str) -> Option<&'static str> {
+    use sunrise_core::registry_aliases::{AliasRegistry, target};
+    target(AliasRegistry::Block, name)
+}
+
 impl BlockRegistry {
     pub fn from_nbt(tag: &Tag) -> io::Result<Self> {
         if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
@@ -231,8 +236,14 @@ impl BlockRegistry {
     pub fn state(&self, id: BlockStateId) -> Option<&BlockState> {
         self.data.states.get(id.0 as usize)
     }
+    /// The ID of `state`, or of the same state of the block a registry alias its name stands for.
     pub fn id(&self, state: &BlockState) -> Option<BlockStateId> {
-        self.data.id(state)
+        self.data.id(state).or_else(|| {
+            self.data.id(&BlockState {
+                name: alias_target(&state.name)?.to_owned(),
+                properties: state.properties.clone(),
+            })
+        })
     }
 
     /// The id a saved palette entry resolves to, with `decode_column`'s rules:
@@ -276,8 +287,13 @@ impl BlockRegistry {
         }
         id
     }
+    /// The default state of the block `name`, or of the block a registry alias `name` stands for.
     pub fn default_state(&self, name: &str) -> Option<BlockStateId> {
-        self.data.defaults.get(name).copied()
+        let defaults = &self.data.defaults;
+        defaults
+            .get(name)
+            .or_else(|| defaults.get(alias_target(name)?))
+            .copied()
     }
 
     /// The values `property` takes on `block`, in `Property.getPossibleValues`
@@ -285,6 +301,7 @@ impl BlockRegistry {
     /// by name, values in their own order), so a value's first appearance is
     /// that order.
     pub fn property_values(&self, block: &str, property: &str) -> Vec<&str> {
+        let block = alias_target(block).unwrap_or(block);
         let mut values: Vec<&str> = Vec::new();
         for state in self
             .data
@@ -366,6 +383,7 @@ impl BlockRegistry {
     }
 
     fn is_integer_property(&self, block: &str, property: &str) -> bool {
+        let block = alias_target(block).unwrap_or(block);
         self.integer_properties
             .get_or_init(|| {
                 let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new(); // LOOKUP

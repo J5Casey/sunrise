@@ -2,7 +2,8 @@
 //! (`net.minecraft.util.datafix.schemas`), from the 1.20 schemas on.
 //!
 //! `walk` visits every value of the target type under a root of a given type,
-//! children before parents (DataFixerUpper rewrites recursive types bottom-up).
+//! children before parents (DataFixerUpper rewrites recursive types bottom-up);
+//! `walk_from_parents` visits a value before its children are found from it.
 //! Keys are `version * 10 + sub-version` as in `DataFixUtils.makeKey`, and a
 //! fix with key K reads its input with the schema just below K.
 use super::dynamic::{as_str, namespaced};
@@ -102,6 +103,7 @@ pub struct Walker<'f> {
     f: &'f mut dyn FnMut(&mut Tag) -> super::tables::Result,
     error: Option<super::tables::Error>,
     pub(super) marking: bool,
+    parents_first: bool,
 }
 
 impl Walker<'_> {
@@ -109,8 +111,11 @@ impl Walker<'_> {
         if self.error.is_some() {
             return;
         }
+        if ty == self.target && self.parents_first {
+            self.visit(v);
+        }
         self.children(ty, v);
-        if ty == self.target {
+        if ty == self.target && !self.parents_first {
             self.visit(v);
         }
     }
@@ -1017,7 +1022,21 @@ pub(super) fn walk<R: WalkStep>(
     target: Ty,
     mut f: impl FnMut(&mut Tag) -> R,
 ) -> super::tables::Result {
-    walk_schema(root, v, k, target, false, &mut |v| f(v).result())
+    walk_schema(root, v, k, target, false, false, &mut |v| f(v).result())
+}
+
+/// [`walk`], visiting each value before the values inside it.
+pub(super) fn walk_from_parents(
+    root: Ty,
+    v: &mut Tag,
+    k: Key,
+    target: Ty,
+    f: &mut dyn FnMut(&mut Tag),
+) -> super::tables::Result {
+    walk_schema(root, v, k, target, false, true, &mut |v| {
+        f(v);
+        Ok(())
+    })
 }
 
 fn walk_schema(
@@ -1026,6 +1045,7 @@ fn walk_schema(
     k: Key,
     target: Ty,
     marking: bool,
+    parents_first: bool,
     f: &mut dyn FnMut(&mut Tag) -> super::tables::Result,
 ) -> super::tables::Result {
     let mut walker = Walker {
@@ -1034,6 +1054,7 @@ fn walk_schema(
         f,
         error: None,
         marking,
+        parents_first,
     };
     walker.walk(root, v);
     walker.error.map_or(Ok(()), Err)

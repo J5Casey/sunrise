@@ -1448,6 +1448,7 @@ pub fn content_root_with(
         let _step = sunrise_level::spans::startup::step("mods.overlay");
         content_overlay(root, sources, &jar_store)?
     };
+    install_registry_aliases(overlay.root.prepared())?;
     let world_fluids = sunrise_sim::mod_content::register_world_fluids(&overlay.mods)?;
     register_block_entity_types(overlay.root.prepared(), &overlay.mods)?;
     if overlay.announce {
@@ -1596,6 +1597,26 @@ pub fn register_iterated_registries(
             .map_err(|errors| errors.join("\n"))?;
     }
     Ok(spawner_types)
+}
+
+/// Checks the declared aliases against the finished registries of `root` and puts them in force, before any
+/// resource or world is read.
+fn install_registry_aliases(root: &Path) -> sunrise_game_data::Result<()> {
+    use sunrise_core::registry_aliases::{RegistryAliases, install};
+    use sunrise_protocol::registry::Builtin;
+    let declared = mod_api::__private::registry_alias_declarations();
+    if declared.is_empty() {
+        return Ok(());
+    }
+    let builtin = Builtin::load(&Builtin::find(root).ok_or("registries.json not found")?)?;
+    let aliases = RegistryAliases::new(declared, |registry, id| {
+        builtin
+            .get(registry.id())
+            .is_some_and(|entries| entries.id(id).is_some())
+    })
+    .map_err(|errors| errors.join("\n"))?;
+    install(aliases)?;
+    Ok(())
 }
 
 pub(in crate::game) fn register_block_entity_types(
