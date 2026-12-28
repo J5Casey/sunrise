@@ -61,8 +61,12 @@ impl PartRegistrar {
             if let Some(reason) = reason {
                 return Err(DeclarationError::Rejected { id: from, reason });
             }
-            self.registry_aliases
-                .push(RegistryAlias { registry, from, to });
+            self.registry_aliases.push(RegistryAlias {
+                mod_id: self.mod_id,
+                registry,
+                from,
+                to,
+            });
             Ok(())
         })();
         result.inspect_err(|error| {

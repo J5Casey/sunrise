@@ -34,9 +34,10 @@ impl AliasRegistry {
     }
 }
 
-/// One declaration: `from` loads as `to`. Both IDs are fully qualified.
+/// One declaration by the mod `mod_id`: `from` loads as `to`. Both IDs are fully qualified.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistryAlias {
+    pub mod_id: &'static str,
     pub registry: AliasRegistry,
     pub from: String,
     pub to: String,
@@ -57,30 +58,39 @@ impl RegistryAliases {
     ) -> Result<Self, Vec<String>> {
         let mut links: [FxHashMap<&str, &str>; AliasRegistry::ALL.len()] = Default::default(); // LOOKUP
         let mut refused = Vec::new();
+        let mut refuse = |alias: &RegistryAlias, reason: String| {
+            let RegistryAlias {
+                mod_id,
+                registry,
+                from,
+                to,
+            } = alias;
+            refused.push(format!(
+                "mod {mod_id} {} alias {from:?} -> {to:?}: {reason}",
+                registry.id()
+            ));
+        };
         for alias in declared {
-            let RegistryAlias { registry, from, to } = alias;
-            if contains(*registry, from) {
-                refused.push(format!(
-                    "{} alias {from:?} -> {to:?}: {from:?} is a registered entry",
-                    registry.id()
-                ));
+            let (from, to) = (alias.from.as_str(), alias.to.as_str());
+            if contains(alias.registry, from) {
+                refuse(alias, format!("{from:?} is a registered entry"));
                 continue;
             }
-            let previous = *links[*registry as usize].entry(from).or_insert(to);
+            let previous = *links[alias.registry as usize].entry(from).or_insert(to);
             if previous != to {
-                refused.push(format!(
-                    "{} alias {from:?} -> {to:?}: {from:?} is already an alias of {previous:?}",
-                    registry.id()
-                ));
+                refuse(
+                    alias,
+                    format!("{from:?} is already an alias of {previous:?}"),
+                );
             }
         }
         let mut targets: [FxHashMap<String, String>; AliasRegistry::ALL.len()] = Default::default(); // LOOKUP
-        for RegistryAlias { registry, from, to } in declared {
-            let links = &links[*registry as usize];
-            if links.get(from.as_str()) != Some(&to.as_str()) {
+        for alias in declared {
+            let links = &links[alias.registry as usize];
+            if links.get(alias.from.as_str()) != Some(&alias.to.as_str()) {
                 continue;
             }
-            let mut target = to.as_str();
+            let mut target = alias.to.as_str();
             // A chain visits each alias at most once unless it loops.
             let mut steps = links.len();
             while let Some(next) = links.get(target).filter(|_| steps > 0) {
@@ -88,17 +98,11 @@ impl RegistryAliases {
                 steps -= 1;
             }
             if links.contains_key(target) {
-                refused.push(format!(
-                    "{} alias {from:?} -> {to:?}: the aliases form a loop",
-                    registry.id()
-                ));
-            } else if !contains(*registry, target) {
-                refused.push(format!(
-                    "{} alias {from:?} -> {to:?}: {target:?} is not a registered entry",
-                    registry.id()
-                ));
+                refuse(alias, "the aliases form a loop".to_owned());
+            } else if !contains(alias.registry, target) {
+                refuse(alias, format!("{target:?} is not a registered entry"));
             } else {
-                targets[*registry as usize].insert(from.clone(), target.to_owned());
+                targets[alias.registry as usize].insert(alias.from.clone(), target.to_owned());
             }
         }
         if refused.is_empty() {
@@ -109,7 +113,7 @@ impl RegistryAliases {
     }
 
     fn is_empty(&self) -> bool {
-        self.targets.iter().all(FxHashMap::is_empty)
+        self.targets.iter().all(FxHashMap::is_empty) // ORDER-FREE: all() of an array
     }
 
     fn get(&self, registry: AliasRegistry, id: &str) -> Option<&str> {
@@ -228,6 +232,7 @@ mod tests {
 
     fn alias(registry: AliasRegistry, from: &str, to: &str) -> RegistryAlias {
         RegistryAlias {
+            mod_id: "demo",
             registry,
             from: from.into(),
             to: to.into(),
@@ -266,7 +271,7 @@ mod tests {
             assert_eq!(
                 build(&[alias(Block, from, "minecraft:stone")]).unwrap_err(),
                 [format!(
-                    "minecraft:block alias {from:?} -> \"minecraft:stone\": {from:?} is a registered entry"
+                    "mod demo minecraft:block alias {from:?} -> \"minecraft:stone\": {from:?} is a registered entry"
                 )]
             );
         }
@@ -278,7 +283,10 @@ mod tests {
         assert_eq!(
             build(&[
                 alias(Item, "demo:a", "minecraft:stick"),
-                alias(Item, "demo:a", "demo:machine"),
+                RegistryAlias {
+                    mod_id: "other",
+                    ..alias(Item, "demo:a", "demo:machine")
+                },
                 alias(Block, "demo:b", "minecraft:stick"),
                 alias(Block, "demo:c", "demo:d"),
                 alias(Block, "demo:d", "demo:c"),
@@ -287,12 +295,12 @@ mod tests {
             ])
             .unwrap_err(),
             [
-                "minecraft:item alias \"demo:a\" -> \"demo:machine\": \"demo:a\" is already an alias of \"minecraft:stick\"",
-                "minecraft:block alias \"demo:b\" -> \"minecraft:stick\": \"minecraft:stick\" is not a registered entry",
-                "minecraft:block alias \"demo:c\" -> \"demo:d\": the aliases form a loop",
-                "minecraft:block alias \"demo:d\" -> \"demo:c\": the aliases form a loop",
-                "minecraft:block alias \"demo:e\" -> \"demo:e\": the aliases form a loop",
-                "minecraft:block alias \"demo:f\" -> \"demo:e\": the aliases form a loop",
+                "mod other minecraft:item alias \"demo:a\" -> \"demo:machine\": \"demo:a\" is already an alias of \"minecraft:stick\"",
+                "mod demo minecraft:block alias \"demo:b\" -> \"minecraft:stick\": \"minecraft:stick\" is not a registered entry",
+                "mod demo minecraft:block alias \"demo:c\" -> \"demo:d\": the aliases form a loop",
+                "mod demo minecraft:block alias \"demo:d\" -> \"demo:c\": the aliases form a loop",
+                "mod demo minecraft:block alias \"demo:e\" -> \"demo:e\": the aliases form a loop",
+                "mod demo minecraft:block alias \"demo:f\" -> \"demo:e\": the aliases form a loop",
             ]
         );
     }

@@ -60,14 +60,15 @@ r.item_alias("tin_nugget", "minecraft:iron_nugget")?;
 
 A bare path uses your mod's namespace. Either ID can name another namespace, and the target can be
 vanilla's, any loaded mod's, or another alias. A block, its item and its block entity type are three
-entries, so alias each one you had.
+entries, so alias each one you had. Those are the only registries with aliases: other content, such as
+fluids, entity types and enchantments, has none.
 
 | What names the old ID | What happens |
 | --- | --- |
-| Saved blocks | They load as the target. Properties the target also has keep their values; the rest use its defaults. |
+| Saved blocks | They load as the target. Each property keeps its value if the target allows it; the rest use the target's defaults. |
 | Saved items, in containers, players, entities and components | They load as the target with their count and components. |
 | Saved block entities | They load as the target type with all their data. |
-| Commands, tags, recipes, loot tables, statistics and key lookups | They use the target. |
+| Commands, tags, recipes, loot tables, advancements, world generation, statistics and key lookups | They use the target. |
 | Command suggestions, creative tabs and clients | They only see the target. |
 
 The next save writes the target's ID. A chunk or player that is never saved again keeps the old ID on
@@ -77,6 +78,10 @@ lookup when you read them. Data map files must name the target.
 
 Startup refuses an alias whose old ID is a registered entry, whose target isn't one, that gives one
 old ID two targets, or that leads back to itself. The error names the mod and the ID.
+
+A missing target stops the game from starting; Fabric only logs a warning. An alias to another mod's
+entry therefore needs that mod: declare it as a required [dependency](dependencies.md), or, if it's
+optional, declare the alias only when `context.mods()` lists that mod.
 
 ## Block states
 

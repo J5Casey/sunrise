@@ -15,7 +15,8 @@ use sunrise_gameplay::game::{
     world_loading::WorldRequest,
 };
 use sunrise_gameplay_common::game::{
-    chat_common::ChatCommonGameExt1 as _, mods::ModsState, tables::GameItems as _,
+    chat_common::ChatCommonGameExt1 as _, mods::ModsState, native_hooks::base::BaseGameExt1 as _,
+    tables::GameItems as _,
 };
 use sunrise_items::items::ItemStack;
 use sunrise_mod_package::selection::LaunchArguments;
@@ -125,6 +126,10 @@ fn stale_data(home: &Path, saves: &Path) -> ModsState {
     write(
         "datapacks/stale/data/stale/loot_table/gift.json",
         r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"demo:old_ruby"}]}]}"#,
+    );
+    write(
+        "datapacks/stale/data/stale/advancement/ruby.json",
+        r#"{"criteria":{"held":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":"demo:old_ruby"}]}}}}"#,
     );
     write(
         "data/stale/sunrise/creative_tab/retired.json",
@@ -250,6 +255,21 @@ fn check_old_ids(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
         1,
     );
     assert_eq!(crafted, Some(ItemStack::new("minecraft:diamond", 2)));
+    let result = game.recipe_result(lp, r#"{"id":"demo:old_gem","count":2}"#);
+    assert_eq!(
+        result.unwrap(),
+        Some(ItemStack::new("minecraft:diamond", 2))
+    );
+    let ingredient = game.recipe_ingredient(lp, r#"["demo:old_ruby"]"#);
+    assert_eq!(*ingredient.unwrap().unwrap().order, ["demo:ruby"]);
+    let held = |game: &mut ServerGame<'_>, lp: &mut ServerTurn, id: &str| {
+        lp.common.pl.inventory[0] = Some(ItemStack::new(id, 1));
+        game.check_inventory_trigger(lp);
+        lp.common.pl.inventory[0] = None;
+        lp.common.pl.adv_progress.has("stale:ruby", "held")
+    };
+    assert!(!held(game, lp, "minecraft:stick"));
+    assert!(held(game, lp, "demo:ruby"));
     for (old, new) in [
         ("demo:old_crate", "demo:crate"),
         ("demo:older_crate", "demo:crate"),
@@ -419,6 +439,6 @@ fn startup_refuses_an_alias_the_registries_contradict() {
         _ => ("loop", "the aliases form a loop"),
     };
     let error = content_root(Refused(case), &ModsState::default()).unwrap_err();
-    assert!(error.contains("minecraft:block alias"), "{error}");
+    assert!(error.contains("mod demo minecraft:block alias"), "{error}");
     assert!(error.contains(reason), "{error}");
 }

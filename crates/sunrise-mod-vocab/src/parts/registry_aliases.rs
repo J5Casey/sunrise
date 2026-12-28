@@ -1,9 +1,10 @@
 //! Load-owned aliases from retired block, item and block entity type IDs.
 use super::*;
 
-/// Aliases from retired IDs to registered entries, declared during registration.
+/// Aliases from retired IDs to registered entries, declared during registration. Only blocks, items
+/// and block entity types have them.
 ///
-/// Saved worlds, player data, commands, tags, recipes, loot tables and key lookups that name the
+/// Saved worlds, player data, commands, data packs and key lookups that name the
 /// alias use the registered entry instead, and the next save writes the entry's own ID. The alias
 /// is never listed: command suggestions, creative tabs and synchronized registries show only the
 /// registered entry, so clients need no declaration of their own.
@@ -16,10 +17,12 @@ use super::*;
 /// built-in entry, and a declaration after registration closed return an error and refuse the
 /// mod's installation, even when the returned error is ignored. After every mod's content has
 /// registered, startup also refuses a `from` that is a registered entry of any mod, a `to` that is
-/// not a registered entry, and aliases that form a loop.
+/// not a registered entry, and aliases that form a loop. The error names the declaring mod. An alias
+/// to an entry of an optional mod stops the game when that mod is absent, so declare it only when
+/// [`RegistrationContext::mods`](crate::RegistrationContext::mods) lists the mod.
 pub trait RegistryAliasesRegistrar {
-    /// Load the block `from` as the block `to`. A saved block state keeps every property `to` also
-    /// has; the others take `to`'s defaults. The block's item is a separate entry: declare
+    /// Load the block `from` as the block `to`. A saved block state keeps every property value `to`
+    /// allows; the other properties take `to`'s defaults. The block's item is a separate entry: declare
     /// [`item_alias`](Self::item_alias) for it too.
     fn block_alias(&mut self, from: &str, to: &str) -> Result<(), crate::DeclarationError>;
     /// Load stacks of the item `from` as stacks of `to`, with the same count and components.

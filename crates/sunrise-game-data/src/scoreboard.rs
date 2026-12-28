@@ -361,8 +361,8 @@ fn identifier_by_separator(id: &str, sep: char) -> Option<String> {
 /// An identifier vanilla's `Identifier` constructor rejects (it throws).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidIdentifier;
-/// The registered entry the retired `key` of statistic type `ty` now names.
-fn stat_entry(ty: &str, key: &str) -> Option<&'static str> {
+/// The registered entry the retired `key` of vanilla's statistic type `ty` (`mined`) now names.
+pub fn stat_entry(ty: &str, key: &str) -> Option<&'static str> {
     use sunrise_core::registry_aliases::{AliasRegistry, target};
     let registry = match ty {
         "mined" => AliasRegistry::Block,
