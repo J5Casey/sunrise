@@ -1135,7 +1135,7 @@ impl crate::game::ServerGame<'_> {
                 .world
                 .block_entities
                 .get_or_insert_with(key, || {
-                    BlockEntity::for_block(&name).unwrap_or(BlockEntity::Chest(Vec::new()))
+                    BlockEntity::for_block(&name).unwrap_or(BlockEntity::Chest(Vec::new().into()))
                 });
         } else if sunrise_gameplay_common::chests::is_shulker_box(&name)
             && !self.shulker_can_open(lp, pos)
@@ -3850,7 +3850,7 @@ mod tests {
                 crate::game::native_entity_refs::tests::bind_local_player(game, lp, 5, 5);
                 lp.common.lv.world.block_entities.insert(
                     (4, 64, 4),
-                    sunrise_level::containers::BlockEntity::Chest(vec![None; 27]),
+                    sunrise_level::containers::BlockEntity::Chest(vec![None; 27].into()),
                 );
                 game.record_open_container(lp, (4, 64, 4));
                 lp.common

@@ -266,7 +266,7 @@ impl crate::game::ClientGame<'_> {
             && lp.common.lv.world.block_entities.stateful_entity(state.0)
             && matches!(
                 lp.common.lv.world.block_entities.get(&pos),
-                Some(e @ BlockEntity::Mod(_)) if e.fits(&name, &name)
+                Some(e @ BlockEntity::Mod(_)) if e.fits(&name)
             )
         {
             return;
@@ -282,7 +282,7 @@ impl crate::game::ClientGame<'_> {
                 let same = !other_block
                     && (lp.common.lv.world.block_entities)
                         .get(&pos)
-                        .is_some_and(|e| e.id() == entity.id());
+                        .is_some_and(|e| e.id() == entity.id() || e.fits(&name));
                 if same {
                     return;
                 }

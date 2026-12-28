@@ -327,7 +327,7 @@ fn an_explicit_removal_is_told_once_and_a_rolled_back_one_not_at_all() {
             .spill
             .0
             .removed
-            .push(([0, 0, 0], BlockEntity::Chest(vec![])));
+            .push(([0, 0, 0], BlockEntity::Chest(vec![].into())));
         assert_eq!(silent.remove(&mut ServerAt { g: game, lp }), Ok(()));
         assert_eq!(game.server.spill.0.removed.len(), 1);
         game.server.spill.0.removed.clear();
