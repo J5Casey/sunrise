@@ -746,3 +746,242 @@ fn a_predicted_block_passes_on_only_the_block_entity_the_server_still_has() {
         assert_eq!(mod_nbt!(lp).get_str("count"), None);
     });
 }
+
+fn named_data(count: i32, name: &str) -> Tag {
+    let mut data = count_data(count);
+    data.insert("name".into(), Tag::String(name.into()));
+    Tag::Compound(data)
+}
+
+/// Data that comes for the server's block while another block is predicted there waits for the
+/// server's block to show, and goes in then, before any later data and never over it.
+#[test]
+#[ignore = "daily"]
+fn data_that_waited_behind_a_prediction_goes_in_when_the_servers_block_shows() {
+    if run_fresh_cases(
+        "cut_layout::game::remote::block_entity_data_tests::prediction::data_that_waited_behind_a_prediction_goes_in_when_the_servers_block_shows",
+        "SUNRISE_BE_DATA_WAITED_CHILD",
+        &["waited"],
+    ) {
+        return;
+    }
+    with_chained_counters(|game, lp| {
+        use sunrise_protocol::packets::play::{BlockChangedAck, BlockUpdate, Clientbound};
+        #[derive(Clone, Copy)]
+        enum Sent {
+            Block(sunrise_world::registry::BlockStateId),
+            Data(i32),
+        }
+        use Sent::{Block, Data};
+        let [first, second, third, dirt] = [
+            "chain:first",
+            "chain:second",
+            "chain:third",
+            "minecraft:dirt",
+        ]
+        .map(|name| game.pack.assets.registry.default_state(name).unwrap());
+        let update = |state: sunrise_world::registry::BlockStateId| {
+            Clientbound::BlockUpdate(BlockUpdate {
+                pos: [1, 64, 1],
+                state: state.0 as i32,
+            })
+        };
+        let ack = |sequence| Clientbound::BlockChangedAck(BlockChangedAck { sequence });
+        let packet = mod_api::BlockEntityDataSource::UpdatePacket;
+        let flags = mod_api::BlockUpdateFlags::NEIGHBORS;
+        let third_shows = [
+            (
+                "between and after",
+                &[Block(second), Data(9), Block(third), Data(10)][..],
+                10,
+            ),
+            (
+                "both between",
+                &[Block(second), Data(9), Data(10), Block(third)],
+                10,
+            ),
+            (
+                "both after",
+                &[Block(second), Block(third), Data(9), Data(10)],
+                10,
+            ),
+            (
+                "lower last",
+                &[Block(second), Data(10), Block(third), Data(9)],
+                9,
+            ),
+            (
+                "one, then two",
+                &[Block(second), Data(9), Block(third), Data(10), Data(8)],
+                8,
+            ),
+            (
+                "of a block gone since",
+                &[Block(first), Data(9), Block(second), Block(third), Data(10)],
+                10,
+            ),
+        ];
+        let mut sequence = 0;
+        for (case, sent, count) in third_shows {
+            sequence += 1;
+            game.handle_packet(lp, update(dirt)).unwrap();
+            game.with_use_prediction(lp, sequence, [0, 64, 0], |game, lp| {
+                assert!(game.predict_set_block(lp, [1, 64, 1], third, flags));
+            });
+            // The first data also names the counter, the later ones only count.
+            let mut named = false;
+            for &sent in sent {
+                match sent {
+                    Block(state) => game.handle_packet(lp, update(state)).unwrap(),
+                    Data(count) => {
+                        let tag = match std::mem::replace(&mut named, true) {
+                            false => named_data(count, case),
+                            true => Tag::Compound(count_data(count)),
+                        };
+                        game.remote_block_entity_data(lp, [1, 64, 1], 0, packet, &tag);
+                    }
+                }
+            }
+            for when in ["before the ack", "after the ack"] {
+                assert_eq!(lp.common.lv.world.block(1, 64, 1), third, "{case}, {when}");
+                let nbt = mod_nbt!(lp);
+                assert_eq!(
+                    nbt.get_str("count"),
+                    Some(&Tag::Int(count)),
+                    "{case}, {when}"
+                );
+                let name = Tag::String(case.into());
+                assert_eq!(nbt.get_str("name"), Some(&name), "{case}, {when}");
+                game.handle_packet(lp, ack(sequence)).unwrap();
+            }
+        }
+
+        // The player's own next use shows the server's block.
+        for hidden_again in [false, true] {
+            sequence += 2;
+            game.handle_packet(lp, update(dirt)).unwrap();
+            game.with_use_prediction(lp, sequence - 1, [0, 64, 0], |game, lp| {
+                assert!(game.predict_set_block(lp, [1, 64, 1], third, flags));
+            });
+            game.handle_packet(lp, update(second)).unwrap();
+            game.remote_block_entity_data(lp, [1, 64, 1], 0, packet, &named_data(9, "own"));
+            game.with_use_prediction(lp, sequence, [0, 64, 0], |game, lp| {
+                assert!(game.predict_set_block(lp, [1, 64, 1], second, flags));
+            });
+            assert_eq!(mod_nbt!(lp).get_str("count"), Some(&Tag::Int(9)));
+            let later = Tag::Compound(count_data(10));
+            game.remote_block_entity_data(lp, [1, 64, 1], 0, packet, &later);
+            if hidden_again {
+                sequence += 1;
+                game.with_use_prediction(lp, sequence, [0, 64, 0], |game, lp| {
+                    assert!(game.predict_set_block(lp, [1, 64, 1], dirt, flags));
+                });
+            }
+            game.handle_packet(lp, ack(sequence)).unwrap();
+            assert_eq!(lp.common.lv.world.block(1, 64, 1), second);
+            let nbt = mod_nbt!(lp);
+            assert_eq!(nbt.get_str("count"), Some(&Tag::Int(10)), "{hidden_again}");
+            let name = Tag::String("own".into());
+            assert_eq!(nbt.get_str("name"), Some(&name), "{hidden_again}");
+        }
+    });
+}
+
+/// A column packet carries the server's block entities as they are now: what a prediction in the
+/// column kept from before is older, and does not come back at the ack.
+#[test]
+#[ignore = "daily"]
+fn a_column_packet_outdates_the_block_entity_a_prediction_kept() {
+    if run_fresh_cases(
+        "cut_layout::game::remote::block_entity_data_tests::prediction::a_column_packet_outdates_the_block_entity_a_prediction_kept",
+        "SUNRISE_BE_DATA_COLUMN_CHILD",
+        &["column"],
+    ) {
+        return;
+    }
+    with_chained_counters(|game, lp| {
+        use sunrise_protocol::{
+            chunk::{BlockEntityInfo, ChunkData, LightData},
+            packets::play::{BlockChangedAck, BlockUpdate, Clientbound, LevelChunkWithLight},
+        };
+        let [first, second, third, dirt] = [
+            "chain:first",
+            "chain:second",
+            "chain:third",
+            "minecraft:dirt",
+        ]
+        .map(|name| game.pack.assets.registry.default_state(name).unwrap());
+        let update = |state: sunrise_world::registry::BlockStateId| {
+            Clientbound::BlockUpdate(BlockUpdate {
+                pos: [1, 64, 1],
+                state: state.0 as i32,
+            })
+        };
+        let packet = mod_api::BlockEntityDataSource::UpdatePacket;
+        let flags = mod_api::BlockUpdateFlags::NEIGHBORS;
+        // The server's block before, the block predicted over it, what the server sends then, the
+        // column's block and data, whether another prediction follows, and the count at the end.
+        for (sequence, (case, before, predicted, sent, column, count, again)) in
+            (1..).step_by(2).zip([
+                ("waiting data", dirt, third, true, second, Some(10), false),
+                ("a kept entity", first, dirt, false, first, None, false),
+                ("hidden again", first, second, false, first, Some(4), true),
+            ])
+        {
+            game.handle_packet(lp, update(dirt)).unwrap();
+            game.handle_packet(lp, update(before)).unwrap();
+            let old = Tag::Compound(count_data(3));
+            game.remote_block_entity_data(lp, [1, 64, 1], 0, packet, &old);
+            game.with_use_prediction(lp, sequence, [0, 64, 0], |game, lp| {
+                assert!(game.predict_set_block(lp, [1, 64, 1], predicted, flags));
+            });
+            if sent {
+                game.handle_packet(lp, update(column)).unwrap();
+                let waits = Tag::Compound(count_data(9));
+                game.remote_block_entity_data(lp, [1, 64, 1], 0, packet, &waits);
+            }
+            let mut chunk = sunrise_level::chunk::Chunk::empty(0, 0);
+            chunk.set(1, 64, 1, column.0);
+            let column_packet = LevelChunkWithLight {
+                x: 0,
+                z: 0,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: Vec::new(),
+                    block_entities: vec![BlockEntityInfo {
+                        packed_xz: 0x11,
+                        y: 64,
+                        kind: 0,
+                        tag: Tag::Compound(count.map(count_data).unwrap_or_default()),
+                    }],
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            };
+            let format = game.client.remote.as_ref().unwrap().chunk_format.clone();
+            game.remote_chunk(lp, &column_packet, Some((&format, Ok(chunk))));
+            let count = count.map(Tag::Int);
+            assert_eq!(mod_nbt!(lp).get_str("count"), count.as_ref(), "{case}");
+            if again {
+                game.with_use_prediction(lp, sequence + 1, [0, 64, 0], |game, lp| {
+                    assert!(game.predict_set_block(lp, [1, 64, 1], dirt, flags));
+                });
+            }
+            let sequence = sequence + 1;
+            let ack = Clientbound::BlockChangedAck(BlockChangedAck { sequence });
+            game.handle_packet(lp, ack).unwrap();
+            assert_eq!(lp.common.lv.world.block(1, 64, 1), column, "{case}");
+            assert_eq!(
+                mod_nbt!(lp).get_str("count"),
+                count.as_ref(),
+                "{case}, acked"
+            );
+        }
+    });
+}

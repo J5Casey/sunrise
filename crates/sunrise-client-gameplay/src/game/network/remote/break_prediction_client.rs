@@ -222,7 +222,62 @@ impl crate::game::ClientGame<'_> {
                 return None;
             }
         }
-        self.write_client_block(lp, pos, state, EntityWrite::Sync)
+        let previous = self.write_client_block(lp, pos, state, EntityWrite::Sync);
+        self.adopt_shown_entity(lp, pos);
+        previous
+    }
+
+    /// Once the server's block shows at a predicted cell, the block entity there stands for the
+    /// server's, unless the server's own waits in `removed_entity`: it takes the data that came
+    /// for it so far, in order, before any later packet's, and none is left for the ack.
+    fn adopt_shown_entity(&mut self, lp: &mut crate::game::ClientTurn, pos: [i32; 3]) {
+        let [x, y, z] = pos;
+        let behaviours = self.common.res.behaviours();
+        let shown = behaviours.block(lp.common.lv.world.block(x, y, z));
+        let Some(p) = (self.client.remote.as_mut())
+            .and_then(|r| r.predictions.get_mut(&pos))
+            .filter(|p| p.removed_entity.is_none() && behaviours.block(p.state) == shown)
+        else {
+            return;
+        };
+        p.entity = lp.common.lv.world.block_entities.generation(&(x, y, z));
+        for (kind, source, tag) in std::mem::take(&mut p.entity_data) {
+            self.remote_block_entity_data(lp, pos, kind, source, &tag);
+        }
+    }
+
+    /// A column packet just replaced column `(x, z)`: its block entities are newer than what the
+    /// predictions there hold, so where it shows the server's block none of that comes back.
+    pub(in crate::game::client_side) fn adopt_column_entities(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        (x, z): (i32, i32),
+    ) {
+        let behaviours = self.common.res.behaviours();
+        let Some(r) = self.client.remote.as_mut() else {
+            return;
+        };
+        let world = &lp.common.lv.world;
+        let mut bound = Vec::new();
+        for (&pos @ [px, py, pz], p) in &mut r.predictions {
+            if (px >> 4, pz >> 4) != (x, z) {
+                continue;
+            }
+            p.entity_data.clear();
+            if behaviours.block(world.block(px, py, pz)) != behaviours.block(p.state) {
+                continue;
+            }
+            p.entity = world.block_entities.generation(&(px, py, pz));
+            // The server sends no synced attachment again with a column.
+            if let Some(attachments) = p.removed_entity.take().and_then(|r| r.attachments) {
+                let holder = Holder::BlockEntity(pos);
+                r.attachments.entry(holder).or_insert(attachments);
+                bound.push(holder);
+            }
+        }
+        for holder in bound {
+            self.bind_remote_attachment(lp, holder);
+        }
     }
 
     /// ClientLevel.setServerVerifiedBlockState: a predicted block keeps its on-screen
@@ -263,7 +318,6 @@ impl crate::game::ClientGame<'_> {
             let entities = &lp.common.lv.world.block_entities;
             let live = entities.generation(&key);
             let shown = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
-            let same_block = behaviours.block(shown) == behaviours.block(state);
             let fits = match &p.removed_entity {
                 Some(removed) => removed.entity.fits(name),
                 None => live == p.entity && entities.fits_at(&key, name),
@@ -276,14 +330,7 @@ impl crate::game::ClientGame<'_> {
                     self.sync_block_entity(lp, key, Some(shown), shown);
                 }
             }
-            // The entity of the block predicted rightly stands for the server's from now on.
-            if same_block
-                && let Some(p) = (self.client.remote.as_mut())
-                    .and_then(|r| r.predictions.get_mut(&pos))
-                    .filter(|p| p.removed_entity.is_none())
-            {
-                p.entity = lp.common.lv.world.block_entities.generation(&key);
-            }
+            self.adopt_shown_entity(lp, pos);
             return;
         }
         let previous = self.write_client_block(lp, pos, state, EntityWrite::Sync);
@@ -345,6 +392,7 @@ impl crate::game::ClientGame<'_> {
             .collect();
         for (pos, state) in reshown {
             let previous = self.write_client_block(lp, pos, state, EntityWrite::Sync);
+            self.adopt_shown_entity(lp, pos);
             self.finish_client_block_write(lp, pos, previous, state, true);
         }
         self.settle_cells(lp, sequence, settled)
