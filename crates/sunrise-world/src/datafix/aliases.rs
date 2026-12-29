@@ -3,39 +3,22 @@
 //! Everything that decodes saved or typed-in data calls this first, so no alias passes that boundary and the next save
 //! writes the registered IDs.
 use super::dynamic::{as_str, namespaced, string};
-use super::schema::{Key, Ty, key, walk_from_parents};
+use super::schema::{BLOCK_PARTICLES, Key, Ty, key, walk_every_id};
 use serde_json::Value;
 use std::borrow::Cow;
+use sunrise_core::json_nbt::json_to_tag;
 use sunrise_core::nbt::{Compound, Tag};
 use sunrise_core::registry_aliases::{AliasRegistry, any, any_in, target};
 
 const SCHEMA: Key = key(super::CURRENT as u32, 9);
 
-/// The entities whose `Item` is a stack that the schema leaves untyped.
-const THROWN_ITEMS: [&str; 7] = [
-    "minecraft:egg",
-    "minecraft:ender_pearl",
-    "minecraft:experience_bottle",
-    "minecraft:eye_of_ender",
-    "minecraft:fireball",
-    "minecraft:small_fireball",
-    "minecraft:snowball",
-];
-
 /// Rename every aliased ID under `data`, a value of type `root` in the current format.
 pub fn rename(root: Ty, data: &mut Tag) {
     let mut each = |ty, rename: &mut dyn FnMut(&mut Tag)| {
-        walk_from_parents(root, data, SCHEMA, ty, rename).expect("a rename cannot fail");
+        walk_every_id(root, data, SCHEMA, ty, rename).expect("a rename cannot fail");
     };
     if any() {
-        each(Ty::Entity, &mut |entity| {
-            let id = as_str(entity.get("id")).unwrap_or_default();
-            if THROWN_ITEMS.contains(&namespaced(&id).as_str())
-                && let Some(item) = entity.get_mut("Item")
-            {
-                rename(Ty::ItemStack, item);
-            }
-        });
+        each(Ty::DataComponents, &mut qualify_components);
     }
     if any_in(AliasRegistry::BlockEntityType) {
         each(Ty::BlockEntity, &mut |entity| {
@@ -46,13 +29,9 @@ pub fn rename(root: Ty, data: &mut Tag) {
     }
     if any_in(AliasRegistry::Item) {
         each(Ty::ItemName, &mut |id| rename_id(AliasRegistry::Item, id));
-        each(Ty::DataComponents, &mut |components| {
-            if let Some(items) = components
-                .get_mut("minecraft:repairable")
-                .and_then(|repairable| repairable.get_mut("items"))
-            {
-                rename_ids(AliasRegistry::Item, items);
-            }
+        // An `ItemStackTemplate` may be a plain item ID.
+        each(Ty::ItemStack, &mut |stack| {
+            rename_id(AliasRegistry::Item, stack);
         });
     }
     if any_in(AliasRegistry::Block) {
@@ -73,7 +52,7 @@ pub fn rename(root: Ty, data: &mut Tag) {
                 *state = string(&format!("{to}{properties}"));
             }
         });
-        each(Ty::DataComponents, &mut rename_component_blocks);
+        each(Ty::DataComponents, &mut rename_debug_stick_blocks);
     }
 }
 
@@ -125,7 +104,28 @@ pub fn renamed_component<'a>(id: &str, value: &'a Tag) -> Cow<'a, Tag> {
     Cow::Owned(renamed.expect("renaming keeps every component"))
 }
 
-/// Rename every aliased ID in the JSON of a data-driven registry entry: item and block holder sets, and block states.
+/// The JSON `value` of the component `id`, with every aliased ID renamed.
+pub fn renamed_component_json(id: &str, mut value: Value) -> Value {
+    if any() {
+        let mut components = Value::Object([(id.to_owned(), value)].into_iter().collect());
+        rename_json(Ty::DataComponents, &mut components);
+        value = components[id].take();
+    }
+    value
+}
+
+/// The JSON text component `text`, with every aliased ID in it renamed.
+pub fn renamed_text(text: Value) -> Value {
+    renamed_component_json("minecraft:custom_name", text)
+}
+
+/// `data`, whose only item and block IDs are in its text components, with every aliased one renamed.
+pub fn renamed_texts(data: &Tag) -> Cow<'_, Tag> {
+    renamed_component("sunrise:texts", data)
+}
+
+/// Rename every aliased ID in the JSON of a data-driven registry entry: item and block holder sets, block states, item
+/// stacks and component maps.
 pub fn rename_definition(definition: &mut Value) {
     fn ids(registry: AliasRegistry, value: &mut Value) {
         match value {
@@ -167,14 +167,17 @@ pub fn rename_definition(definition: &mut Value) {
     fn walk(field: &str, value: &mut Value) {
         match field {
             "items" | "supported_items" | "primary_items" => ids(AliasRegistry::Item, value),
-            "blocks" | "immune_blocks" => ids(AliasRegistry::Block, value),
+            "blocks" | "immune_blocks" | "infiniburn" => ids(AliasRegistry::Block, value),
             "states" | "default_state" | "low_states" | "high_states" | "data" => {
                 states(value, false);
             }
             "block_state" | "block_state_provider" | "source" | "then" | "fallback" => {
                 states(value, true);
             }
-            "minecraft:custom_data" => {}
+            "block" if value.is_string() => ids(AliasRegistry::Block, value),
+            "components" if value.is_object() => rename_json(Ty::DataComponents, value),
+            "hover_event" if value["action"] == "show_item" => rename_json(Ty::ItemStack, value),
+            "minecraft:custom_data" | "custom_data" => {}
             _ => match value {
                 Value::Object(object) => fields(object),
                 Value::Array(values) => values.iter_mut().for_each(|value| walk("", value)),
@@ -183,19 +186,61 @@ pub fn rename_definition(definition: &mut Value) {
         }
     }
     fn fields(object: &mut serde_json::Map<String, Value>) {
-        let simple = object
+        let kind = object
             .get("type")
             .and_then(Value::as_str)
-            .is_some_and(|kind| kind.trim_start_matches("minecraft:") == "simple");
+            .map(|kind| kind.trim_start_matches("minecraft:"));
+        let simple = kind == Some("simple");
+        let item = kind == Some("item");
+        let block_particle = kind.is_some_and(|kind| BLOCK_PARTICLES.contains(&kind));
         for (field, value) in object {
             match field.as_str() {
                 "state" => states(value, !simple),
+                "block_state" if block_particle => states(value, false),
+                "item" if item => rename_json(Ty::ItemStack, value),
                 field => walk(field, value),
             }
         }
     }
     if any() {
         walk("", definition);
+    }
+}
+
+/// [`rename`] a JSON value in place, keeping every other scalar as it is written.
+fn rename_json(root: Ty, json: &mut Value) {
+    fn copy(json: &mut Value, tag: &Tag) {
+        match (json, tag) {
+            (Value::String(text), Tag::String(renamed)) => *text = renamed.to_string_lossy(),
+            (Value::Array(values), Tag::List(tags)) => {
+                values
+                    .iter_mut()
+                    .zip(tags)
+                    .for_each(|(v, tag)| copy(v, tag));
+            }
+            (Value::Object(object), Tag::Compound(_)) => {
+                *object = std::mem::take(object)
+                    .into_iter()
+                    .map(|(key, mut value)| {
+                        let to = |key: &str| {
+                            let block = target(AliasRegistry::Block, key).map(str::to_owned);
+                            let renamed = [Some(key.to_owned()), Some(namespaced(key)), block];
+                            let mut renamed = renamed.into_iter().flatten();
+                            renamed.find(|key| tag.get(key).is_some())
+                        };
+                        let key = to(&key).expect("a rename keeps every field");
+                        copy(&mut value, tag.get(&key).expect("the key was just found"));
+                        (key, value)
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    // The entry's own decoder refuses JSON that NBT can't hold.
+    if let Ok(mut tag) = json_to_tag(json) {
+        rename(root, &mut tag);
+        copy(json, &tag);
     }
 }
 
@@ -218,16 +263,28 @@ pub fn renamed_block_entity<'a>(entity: &'a Tag, items_path: &[String]) -> Cow<'
     Cow::Owned(renamed)
 }
 
-/// `minecraft:tool` rules and the per-block keys of `minecraft:debug_stick_state`.
-fn rename_component_blocks(components: &mut Tag) {
-    if let Some(Tag::List(rules)) = components
-        .get_mut("minecraft:tool")
-        .and_then(|tool| tool.get_mut("rules"))
-    {
-        for blocks in rules.iter_mut().filter_map(|rule| rule.get_mut("blocks")) {
-            rename_ids(AliasRegistry::Block, blocks);
+/// Give each component its full ID, which the schema finds it by.
+fn qualify_components(components: &mut Tag) {
+    let Tag::Compound(components) = components else {
+        return;
+    };
+    let bare: Vec<_> = components
+        .keys()
+        .map(|key| key.to_string_lossy())
+        .filter(|key| !key.contains(':') && !key.starts_with('!'))
+        .collect();
+    for key in bare {
+        let id = namespaced(&key);
+        if components.get_str(&id).is_none()
+            && let Some(value) = components.remove_str(&key)
+        {
+            components.insert(id.as_str().into(), value);
         }
     }
+}
+
+/// The per-block keys of `minecraft:debug_stick_state`.
+fn rename_debug_stick_blocks(components: &mut Tag) {
     if let Some(Tag::Compound(states)) = components.get_mut("minecraft:debug_stick_state") {
         *states = std::mem::take(states)
             .into_iter()
@@ -236,14 +293,6 @@ fn rename_component_blocks(components: &mut Tag) {
                 (to.map_or(block, Into::into), property)
             })
             .collect();
-    }
-}
-
-/// A holder set: one ID, a `#tag` or a list of IDs.
-fn rename_ids(registry: AliasRegistry, ids: &mut Tag) {
-    match ids {
-        Tag::List(ids) => ids.iter_mut().for_each(|id| rename_id(registry, id)),
-        id => rename_id(registry, id),
     }
 }
 
@@ -303,6 +352,173 @@ mod tests {
         );
     }
 
+    /// The registered IDs that [`aliased`] gives the old ones in `text`.
+    fn renamed(text: &str) -> String {
+        [
+            ("demo:old_stone", "minecraft:stone"),
+            ("demo:old_stick", "minecraft:stick"),
+            ("demo:old_box", "minecraft:shulker_box"),
+            ("demo:old_chest", "minecraft:chest"),
+        ]
+        .iter()
+        .fold(text.to_owned(), |text, (old, new)| text.replace(old, new))
+    }
+
+    /// An item predicate with an old ID in every position.
+    const PREDICATE: &str = r##"{items:["demo:old_stick","#demo:tag"],count:{min:1},
+        components:{"minecraft:container":[{slot:0,item:{id:"demo:old_stick"}}],
+            "minecraft:lock":{items:"demo:old_box"}},
+        predicates:{"minecraft:container":{items:{
+            contains:[{items:"demo:old_stick"}],count:[{test:{items:["demo:old_box"]},count:1}]}},
+            "minecraft:bundle_contents":{items:{contains:[{items:"demo:old_stick"}]}}}}"##;
+
+    /// Text that shows an old ID wherever text can show an item.
+    const TEXT: &str = r#"{translate:"demo.text",
+        with:[{text:"a",hover_event:{action:"show_item",id:"demo:old_stick"}}],
+        extra:[{text:"b",hover_event:{action:"show_text",
+            value:{text:"c",hover_event:{action:"show_item",id:"demo:old_box",
+                components:{"minecraft:repairable":{items:"demo:old_stick"}}}}}}],
+        click_event:{action:"show_dialog",dialog:{type:"minecraft:notice",
+            title:{text:"d",hover_event:{action:"show_item",id:"demo:old_stick"}},
+            body:[{type:"minecraft:item",item:"demo:old_stick"},{type:"item",item:{id:"demo:old_box"}}]}}}"#;
+
+    #[test]
+    fn no_position_of_an_item_or_block_id_keeps_an_alias() {
+        let _aliases = aliased();
+        let components = [
+            r#"use_remainder:"demo:old_stick""#.to_owned(),
+            r#"use_remainder:{id:"demo:old_stick",components:{"minecraft:lock":{items:"demo:old_box"}}}"#.into(),
+            r#"bundle_contents:["demo:old_stick",{id:"demo:old_box"}]"#.into(),
+            r#"charged_projectiles:[{id:"demo:old_stick"}]"#.into(),
+            r#"container:[{slot:0,item:{id:"demo:old_stick"}},{slot:1,item:"demo:old_box"}]"#.into(),
+            r#"sulfur_cube_content:{id:"demo:old_box"}"#.into(),
+            r#"pot_decorations:{back:{id:"demo:old_stick"},front:"demo:old_stick"}"#.into(),
+            r#"repairable:{items:["demo:old_stick","minecraft:stone"]}"#.into(),
+            r#"tool:{rules:[{blocks:["demo:old_stone"]},{blocks:"demo:old_stone"}]}"#.into(),
+            r#"block_entity_data:{id:"demo:old_chest",Items:[{Slot:0b,id:"demo:old_stick"}],lock:{items:"demo:old_stick"}}"#.into(),
+            r#"entity_data:{id:"minecraft:area_effect_cloud",custom_particle:{type:"block",block_state:"demo:old_stone"}}"#.into(),
+            r#"bees:[{entity_data:{id:"minecraft:bee",equipment:{head:{id:"demo:old_stick"}}}}]"#.into(),
+            format!("lock:{PREDICATE}"),
+            format!(r#"can_break:{{blocks:"demo:old_stone",predicates:{{"minecraft:container":{{items:{{contains:[{PREDICATE}]}}}}}}}}"#),
+            format!(r#"can_place_on:[{{blocks:["demo:old_stone"],components:{{"minecraft:lock":{PREDICATE}}}}}]"#),
+            format!("custom_name:{TEXT}"),
+            format!("item_name:{TEXT}"),
+            format!("lore:[{TEXT}]"),
+            format!("written_book_content:{{pages:[{{raw:{TEXT},filtered:{TEXT}}},{TEXT}]}}"),
+            format!("attribute_modifiers:[{{id:\"a:b\",display:{{type:\"override\",value:{TEXT}}}}}]"),
+            format!("trim:{{material:{{description:{TEXT}}},pattern:\"minecraft:coast\"}}"),
+            format!("instrument:{{description:{TEXT}}}"),
+        ];
+        let stack =
+            |components: &str| format!(r#"{{id:"demo:old_box",components:{{{components}}}}}"#);
+        let mut positions: Vec<(Ty, String)> = Vec::new();
+        for component in &components {
+            positions.push((
+                Ty::ItemStack,
+                stack(&format!(
+                    "\"minecraft:{}\"{}",
+                    component.split_once(':').unwrap().0,
+                    &component[component.find(':').unwrap()..]
+                )),
+            ));
+        }
+        let entity = |id: &str, data: &str| format!(r#"{{id:"minecraft:{id}",{data}}}"#);
+        for (id, data) in [
+            (
+                "area_effect_cloud",
+                r#"custom_particle:{type:"minecraft:item",item:"demo:old_stick"}"#,
+            ),
+            (
+                "area_effect_cloud",
+                r#"custom_particle:{type:"minecraft:dust_pillar",block_state:{id:"demo:old_stone"}}"#,
+            ),
+            ("block_display", r#"block_state:"demo:old_stone""#),
+            ("item_display", r#"item:"demo:old_stick""#),
+            ("text_display", &format!("text:{TEXT}")),
+            (
+                "zombie",
+                &format!(r#"CustomName:{TEXT},equipment:{{mainhand:{{id:"demo:old_stick"}}}}"#),
+            ),
+            (
+                "villager",
+                r#"Offers:{Recipes:[{buy:{id:"demo:old_stick"},buyB:{id:"demo:old_box"},sell:{id:"demo:old_stick"}}]}"#,
+            ),
+        ] {
+            positions.push((Ty::EntityTree, entity(id, data)));
+        }
+        for (id, data) in [
+            (
+                "demo:old_chest",
+                format!("lock:{PREDICATE},components:{{\"minecraft:lock\":{PREDICATE}}}"),
+            ),
+            ("demo:machine", format!("lock:{PREDICATE}")),
+            (
+                "minecraft:sign",
+                format!("front_text:{{messages:[{TEXT}]}}"),
+            ),
+            (
+                "minecraft:decorated_pot",
+                r#"sherds:{back:"demo:old_stick"},item:{id:"demo:old_box"}"#.into(),
+            ),
+        ] {
+            positions.push((Ty::BlockEntity, format!(r#"{{id:"{id}",{data}}}"#)));
+        }
+        positions.push((Ty::WorldGenSettings, r##"{dimensions:{
+            "minecraft:overworld":{type:{infiniburn:["demo:old_stone"],attributes:{"minecraft:visual/ambient_particles":[
+                {particle:{type:"block_marker",block_state:"demo:old_stone"},probability:0.5f}]}},
+                generator:{type:"minecraft:flat",settings:{layers:[{block:"demo:old_stone",height:2}]}}},
+            "demo:deep":{generator:{type:"minecraft:noise",settings:{default_block:{id:"demo:old_stone"},default_fluid:"demo:old_stone",
+                surface_rule:{type:"minecraft:sequence",sequence:[{type:"minecraft:block",result_state:{id:"demo:old_stone"}}]}}}}}}"##.into()));
+        let text = crate::snbt_text::to_snbt;
+        let wrong: Vec<_> = positions
+            .into_iter()
+            .filter_map(|(ty, old)| {
+                let mut data = tag(&old);
+                rename(ty, &mut data);
+                let expected = tag(&renamed(&old));
+                (data != expected).then(|| (text(&data), text(&expected)))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_component_named_without_its_namespace_is_renamed_too() {
+        let _aliases = aliased();
+        let mut components = tag(r#"{lock:{items:"demo:old_stick"},"!tool":{}}"#);
+        rename(Ty::DataComponents, &mut components);
+        let full = r#"{"minecraft:lock":{items:"minecraft:stick"},"!tool":{}}"#;
+        assert_eq!(components, tag(full));
+    }
+
+    /// Each value inside the data is renamed once: nesting must not multiply the work.
+    #[test]
+    fn deeply_nested_data_renames_in_time() {
+        let _aliases = aliased();
+        let mut nested = tag(r#"{id:"demo:old_stick"}"#);
+        for _ in 0..60 {
+            let hover = r#"{"minecraft:item_name":{text:"a",hover_event:{action:"show_item"}},"minecraft:lock":{}}"#;
+            let mut components = tag(hover);
+            let hover = components.get_mut("minecraft:item_name").unwrap();
+            let Some(Tag::Compound(hover)) = hover.get_mut("hover_event") else {
+                unreachable!()
+            };
+            hover.insert("id".into(), string("demo:old_stick"));
+            hover.insert(
+                "components".into(),
+                Tag::compound([("minecraft:use_remainder", nested)]),
+            );
+            nested = tag(r#"{id:"demo:old_box"}"#);
+            let Tag::Compound(stack) = &mut nested else {
+                unreachable!()
+            };
+            stack.insert("components".into(), components);
+        }
+        rename(Ty::ItemStack, &mut nested);
+        let text = crate::snbt_text::to_snbt(&nested);
+        assert!(!text.contains("demo:old"));
+    }
+
     #[test]
     fn block_entities_rename_their_type_before_its_fields_are_read() {
         let _aliases = aliased();
@@ -334,7 +550,10 @@ mod tests {
                 r#"{{id:"minecraft:pig",Passengers:[{{id:"{id}",Item:{{id:"{item}",count:1}}}}]}}"#
             ))
         };
-        for id in THROWN_ITEMS.into_iter().chain(["snowball"]) {
+        for id in crate::datafix::schema::THROWN_ITEMS
+            .into_iter()
+            .chain(["snowball"])
+        {
             let mut tree = ridden(id, "demo:old_stick");
             rename(Ty::EntityTree, &mut tree);
             assert_eq!(tree, ridden(id, "minecraft:stick"));
@@ -373,6 +592,39 @@ mod tests {
         let mut value = definition("demo:old_stone", "demo:old_stick");
         rename_definition(&mut value);
         assert_eq!(value, definition("minecraft:stone", "minecraft:stick"));
+    }
+
+    #[test]
+    fn no_position_of_a_registry_definition_keeps_an_alias() {
+        let _aliases = aliased();
+        for old in [
+            r#"{"effect":{"type":"minecraft:spawn_particles","particle":{"type":"item","item":"demo:old_stick"}}}"#,
+            r#"{"particle":{"type":"minecraft:item","item":{"id":"demo:old_box","components":{
+                "minecraft:lock":{"items":"demo:old_stick"},"minecraft:enchantment_glint_override":true,
+                "debug_stick_state":{"demo:old_stone":"axis"}}}}}"#,
+            r#"{"particle":{"type":"block","block_state":"demo:old_stone"}}"#,
+            r#"{"small_particle":{"type":"minecraft:falling_dust","block_state":{"id":"demo:old_stone","properties":{"a":"b"}}}}"#,
+            r#"{"block_particles":[{"data":{"particle":{"type":"block_crumble","block_state":"demo:old_stone"}},"weight":1}]}"#,
+            r#"{"requirements":{"condition":"minecraft:block_state_property","block":"demo:old_stone"}}"#,
+            r#"{"predicate":{"items":"demo:old_stick","components":{"minecraft:container":[{"slot":0,"item":{"id":"demo:old_stick","count":1}}]},
+                "predicates":{"minecraft:container":{"items":{"contains":[{"items":["demo:old_stick"]}]}}}}}"#,
+            r#"{"description":{"text":"a","hover_event":{"action":"show_item","id":"demo:old_stick"}}}"#,
+            r#"{"infiniburn":["demo:old_stone"]}"#,
+        ] {
+            let mut definition = serde_json::from_str(old).unwrap();
+            rename_definition(&mut definition);
+            let expected: Value = serde_json::from_str(&renamed(old)).unwrap();
+            // `rename_json` gives a bare component its full ID.
+            let expected = expected
+                .to_string()
+                .replace("\"debug_stick", "\"minecraft:debug_stick");
+            assert_eq!(definition.to_string(), expected);
+        }
+        // A block state provider by this name is not a block.
+        let provider = r#"{"type":"minecraft:replace_block","block_state":"demo:old_stone"}"#;
+        let mut definition: Value = serde_json::from_str(provider).unwrap();
+        rename_definition(&mut definition);
+        assert_eq!(definition["block_state"], "demo:old_stone");
     }
 
     #[test]

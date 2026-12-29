@@ -203,6 +203,42 @@ fn dedicated_generator_recovery_uses_a_new_seed_and_persists_pack_dimensions() {
 }
 
 #[test]
+fn a_flat_worlds_layers_are_saved_under_the_block_an_alias_names() {
+    use sunrise_core::registry_aliases::{AliasRegistry, scope};
+    let scratch = tempfile::tempdir().unwrap();
+    let world = scratch.path();
+    let settings = |block: &str| {
+        let mut settings = new_world_gen_settings(7, WorldGen::default(), None, None);
+        let flat = format!(
+            r#"{{type:"minecraft:flat",settings:{{biome:"minecraft:plains",layers:[{{block:"{block}",height:2}}]}}}}"#
+        );
+        let overworld = settings
+            .get_mut("dimensions")
+            .and_then(|dimensions| dimensions.get_mut("minecraft:overworld"));
+        let Some(Tag::Compound(overworld)) = overworld else {
+            panic!("an overworld")
+        };
+        overworld.insert(
+            "generator".into(),
+            sunrise_core::nbt::parse_snbt(&flat).unwrap().0,
+        );
+        settings
+    };
+    let saved = || read_saved_data(world, "world_gen_settings").unwrap();
+    Level::default().write_without_player(world).unwrap();
+    write_saved_data(world, "world_gen_settings", settings("demo:old_stone")).unwrap();
+    let mut level = Level::read(world).unwrap();
+    level.write_without_player(world).unwrap();
+    assert_eq!(saved(), settings("demo:old_stone"), "no alias, no change");
+
+    let _aliases = scope(&[(AliasRegistry::Block, "demo:old_stone", "minecraft:stone")]);
+    let mut level = Level::read(world).unwrap();
+    assert_eq!(world_gen_settings(world), Some(settings("minecraft:stone")));
+    level.write_without_player(world).unwrap();
+    assert_eq!(saved(), settings("minecraft:stone"));
+}
+
+#[test]
 fn a_server_falls_back_to_level_dat_old_and_restores_it() {
     let world = std::env::temp_dir().join(format!("sunrise-dat-old-{}", std::process::id()));
     let _ = fs::remove_dir_all(&world);

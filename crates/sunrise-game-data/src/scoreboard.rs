@@ -1588,6 +1588,7 @@ impl Scoreboard {
     }
     /// `ServerScoreboard.load` of the decoded save data.
     pub fn unpack(data: &Tag) -> Self {
+        let data = &*sunrise_world::datafix::aliases::renamed_texts(data);
         let mut sb = Scoreboard::default();
         let list = |k: &str| match data.get(k) {
             Some(Tag::List(l)) => l.clone(),
@@ -1916,17 +1917,19 @@ mod tests {
         reg.items = vec!["demo:gem".into()];
         let mined = "minecraft.mined:demo.old_machine";
         assert_eq!(criteria_by_name(mined, &reg), Ok(None));
+        let shown = serde_json::json!({"text": "a", "hover_event": {"action": "show_item", "id": "demo:old_gem"}});
         let mut saved = Scoreboard::default();
         for (name, criteria) in [("a", mined), ("b", "minecraft.used:demo.old_gem")] {
             saved.add_objective(
                 name,
                 criteria,
-                literal(name),
+                shown.clone(),
                 RenderType::Integer,
                 false,
-                None,
+                Some(NumberFormat::Fixed(shown.clone())),
             );
         }
+        saved.add_team("reds").prefix = shown;
         let saved = saved.pack();
 
         let _aliases = scope(&[

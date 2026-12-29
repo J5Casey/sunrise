@@ -71,10 +71,11 @@ fluids, entity types and enchantments, has none.
 | Commands, tags, recipes, loot tables, advancements, enchantments, dialogs, data maps, load conditions, world generation, statistics and key lookups | They use the target. |
 | Command suggestions, creative tabs and clients | They only see the target. |
 
-The next save writes the target's ID. A chunk or player that is never saved again keeps the old ID on
-disk, so keep the alias for as long as you support worlds from before the rename. IDs inside
-`minecraft:custom_data` or your mod's own saved data aren't rewritten; resolve those through a key
-lookup when you read them.
+The next save writes the target's ID, also in the generator settings of a superflat world. A chunk or
+player that is never saved again keeps the old ID on disk, so keep the alias for as long as you support
+worlds from before the rename. IDs inside `minecraft:custom_data`, command storage, the `nbt` of a
+predicate or your mod's own saved data aren't rewritten; resolve those through a key lookup when you
+read them.
 
 Startup refuses an alias whose old ID is a registered entry, whose target isn't one, that gives one
 old ID two targets, or that leads back to itself. The error names the mod and the ID.

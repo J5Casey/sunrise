@@ -10,6 +10,7 @@
 
 use crate::{
     chunk::BlockState,
+    datafix::aliases::renamed_components,
     particle_type::ParticleType,
     registry::{BlockRegistry, BlockStateId},
 };
@@ -134,8 +135,8 @@ impl ParticleOptions {
                     ("count", Tag::Int(count)),
                 ];
                 if let Some(components) = item.get("components") {
-                    let tag =
-                        Tag::Compound(json_nbt::json_to_compound(components.as_object()?).ok()?);
+                    let components = json_nbt::json_to_compound(components.as_object()?).ok()?;
+                    let tag = Tag::Compound(renamed_components(&components).into_owned());
                     crate::item_defaults::validate_component_map_tag(&tag).ok()?;
                     fields.push(("components", tag));
                 }

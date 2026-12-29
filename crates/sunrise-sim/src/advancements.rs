@@ -4460,28 +4460,33 @@ mod tests {
     #[test]
     fn an_advancement_names_an_aliased_item_as_its_entry() {
         use sunrise_core::registry_aliases::{AliasRegistry, scope};
+        let text =
+            json!({"text": "t", "hover_event": {"action": "show_item", "id": "demo:old_ruby"}});
         let load = || {
             let advancement = parse(
                 "demo:t",
                 &json!({
                     "parent": "demo:root",
-                    "display": {"icon": {"id": "demo:old_ruby"}, "title": "t", "description": "d"},
+                    "display": {"icon": {"id": "demo:old_ruby"}, "title": text, "description": text},
                     "criteria": {"a": {"trigger": "minecraft:inventory_changed",
                         "conditions": {"items": [{"items": "demo:old_ruby"}]}}}
                 }),
             )
             .unwrap();
-            let icon = advancement.display.as_ref().unwrap().icon.item.to_string();
+            let display = advancement.display.as_ref().unwrap();
+            let icon = display.icon.item.to_string();
+            let texts = [&display.title, &display.description];
+            let shown = texts.map(|text| text["hover_event"]["id"] == icon);
             let mut tree = Tree::default();
             tree.by_trigger
                 .insert("minecraft:inventory_changed".into(), vec![(0, 0)]);
             tree.list.push(advancement);
             let index = InventoryIndex::build(&tree, |_| Vec::new());
-            (icon, index.candidates(["demo:ruby"]))
+            (icon, shown, index.candidates(["demo:ruby"]))
         };
-        assert_eq!(load(), ("demo:old_ruby".into(), vec![]));
+        assert_eq!(load(), ("demo:old_ruby".into(), [true; 2], vec![]));
         let _aliases = scope(&[(AliasRegistry::Item, "demo:old_ruby", "demo:ruby")]);
-        assert_eq!(load(), ("demo:ruby".into(), vec![(0, 0)]));
+        assert_eq!(load(), ("demo:ruby".into(), [true; 2], vec![(0, 0)]));
     }
     /// `Advancement.CODEC`: no criteria, and requirements that name a criterion the
     /// advancement lacks or leave one of its own out, refuse the file.

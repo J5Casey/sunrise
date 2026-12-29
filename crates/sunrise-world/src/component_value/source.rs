@@ -1013,6 +1013,7 @@ fn template_patch(tag: &Tag, source: Source<'_>) -> Result<Patch> {
     let Tag::Compound(components) = tag else {
         return Err("template components are not a map".into());
     };
+    let components = &*crate::datafix::aliases::renamed_components(components);
     let mut patch = Vec::with_capacity(components.len());
     for (name, value) in components {
         let name = name.to_string_lossy();

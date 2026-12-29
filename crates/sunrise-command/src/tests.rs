@@ -2852,6 +2852,7 @@ fn a_registry_alias_parses_as_its_entry_and_is_never_suggested() {
     let block = "setblock 0 0 0 demo:old_stairs[facing=south]";
     let item = "give @s demo:old_sword";
     let predicate = "clear @s demo:old_sword";
+    let text = "tellraw @s {text:\"a\",hover_event:{action:\"show_item\",id:\"demo:old_sword\"}}";
     for command in [block, item, predicate] {
         let error = format!("{:?}", run(command).unwrap_err());
         assert!(error.contains("demo:old_"), "{error}");
@@ -2872,6 +2873,7 @@ fn a_registry_alias_parses_as_its_entry_and_is_never_suggested() {
         (block, "block", "minecraft:oak_stairs"),
         (item, "item", "minecraft:diamond_sword"),
         (predicate, "item", "minecraft:diamond_sword"),
+        (text, "message", "minecraft:diamond_sword"),
     ] {
         let value = input(command, argument).unwrap();
         assert!(value.contains(entry), "{value}");

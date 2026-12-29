@@ -8,9 +8,11 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use sunrise_core::vanilla_bytes::Writer;
 use sunrise_gameplay::game::{
     ServerGame,
     native_entity_refs::tests::{run_fresh_cases, with_game_at},
+    native_guest_turn_tests::{add_fixture_guest_listening, open_fixture_hub},
     server_side::ServerTurn,
     world_loading::WorldRequest,
 };
@@ -20,7 +22,13 @@ use sunrise_gameplay_common::game::{
 };
 use sunrise_items::items::ItemStack;
 use sunrise_mod_package::selection::LaunchArguments;
-use sunrise_protocol::registry::Builtin;
+use sunrise_protocol::{buf::Codec, packets::configuration::RegistryData, registry::Builtin};
+use sunrise_sim::{advancements::Progress, lan::Out};
+
+/// Text that shows an old ID on hover, as a translation's argument and in the dialog a click opens.
+const TEXT: &str = r#"{translate:"a",with:[{text:"b",hover_event:{action:"show_item",id:"demo:old_ruby",
+    components:{"minecraft:lock":{items:"demo:old_ruby"}}}}],click_event:{action:"show_dialog",dialog:{
+    type:"minecraft:notice",title:"c",body:[{type:"minecraft:item",item:{id:"demo:old_ruby"}}]}}}"#;
 
 /// The mod before the rename.
 struct Before;
@@ -124,6 +132,22 @@ fn stale_data(home: &Path, saves: &Path) -> ModsState {
         r#"{"type":"minecraft:crafting_shapeless","ingredients":["demo:old_ruby"],"result":{"id":"demo:old_gem","count":2}}"#,
     );
     write(
+        "datapacks/stale/data/stale/recipe/locked.json",
+        r#"{"type":"minecraft:stonecutting","ingredient":"demo:old_gem","result":{"id":"demo:old_crate","components":{"minecraft:lock":{"items":"demo:old_ruby"}}}}"#,
+    );
+    write(
+        "datapacks/stale/data/stale/loot_table/locked.json",
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:chest","modifier":{"type":"minecraft:set_components","components":{"minecraft:lock":{"items":"demo:old_ruby"}}}}]}]}"#,
+    );
+    write(
+        "datapacks/stale/data/stale/advancement/shown.json",
+        r#"{"display":{"icon":{"id":"demo:old_ruby","components":{"minecraft:lock":{"items":"demo:old_ruby"}}},"title":{"text":"a","hover_event":{"action":"show_item","id":"demo:old_gem"}},"description":"b","background":"minecraft:gui/advancements/backgrounds/stone"},"criteria":{"never":{"trigger":"minecraft:impossible"}}}"#,
+    );
+    write(
+        "datapacks/stale/data/stale/jukebox_song/ruby.json",
+        r#"{"sound_event":"minecraft:music_disc.cat","length_in_seconds":1.0,"comparator_output":1,"description":{"text":"a","hover_event":{"action":"show_item","id":"demo:old_ruby"}}}"#,
+    );
+    write(
         "datapacks/stale/data/stale/loot_table/gift.json",
         r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"demo:old_ruby"}]}]}"#,
     );
@@ -133,7 +157,9 @@ fn stale_data(home: &Path, saves: &Path) -> ModsState {
     );
     write(
         "datapacks/stale/data/stale/enchantment/keen.json",
-        r#"{"description":"Keen","max_level":1,"weight":1,"anvil_cost":1,"min_cost":{"base":1,"per_level_above_first":0},"max_cost":{"base":2,"per_level_above_first":0},"slots":["mainhand"],"supported_items":"demo:old_ruby","primary_items":["demo:old_ruby"]}"#,
+        r#"{"description":"Keen","max_level":1,"weight":1,"anvil_cost":1,"min_cost":{"base":1,"per_level_above_first":0},"max_cost":{"base":2,"per_level_above_first":0},"slots":["mainhand"],"supported_items":"demo:old_ruby","primary_items":["demo:old_ruby"],"effects":{"minecraft:hit_block":[{"effect":{"type":"minecraft:all_of","effects":[
+            {"type":"minecraft:spawn_particles","particle":{"type":"item","item":"demo:old_ruby"},"horizontal_position":{"type":"in_bounding_box"},"vertical_position":{"type":"in_bounding_box"},"horizontal_velocity":{},"vertical_velocity":{},"speed":1.0},
+            {"type":"minecraft:spawn_particles","particle":{"type":"block","block_state":"demo:old_crate"},"horizontal_position":{"type":"in_bounding_box"},"vertical_position":{"type":"in_bounding_box"},"horizontal_velocity":{},"vertical_velocity":{},"speed":1.0}]}}]}}"#,
     );
     write(
         "datapacks/stale/data/stale/dialog/gift.json",
@@ -178,10 +204,25 @@ fn content_root(hooks: impl Hooks + 'static, sources: &ModsState) -> Result<Path
 }
 
 fn run(game: &mut ServerGame<'_>, lp: &mut ServerTurn, command: &str) {
-    game.server.chat_capture = Some(Vec::new());
-    let passed = game.run_command(lp, command);
-    let said = game.server.chat_capture.take();
-    assert!(passed, "{command}: {said:?}");
+    run_all(game, lp, [command]);
+}
+
+/// Run every command, then report the ones that failed.
+fn run_all<'a>(
+    game: &mut ServerGame<'_>,
+    lp: &mut ServerTurn,
+    commands: impl IntoIterator<Item = &'a str>,
+) {
+    let failed: Vec<_> = commands
+        .into_iter()
+        .filter_map(|command| {
+            game.server.chat_capture = Some(Vec::new());
+            let passed = game.run_command(lp, command);
+            let said = game.server.chat_capture.take();
+            (!passed).then(|| format!("{command}: {said:?}"))
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 fn refuse(game: &mut ServerGame<'_>, lp: &mut ServerTurn, command: &str) {
@@ -233,6 +274,8 @@ fn check_world(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
         "data block 10 100 8 {Items:[{Slot:1b,id:\"demo:crate\",count:1,components:{\"minecraft:block_entity_data\":{id:\"demo:crate\",Amount:9}}}]}",
         "data block 11 100 8 {Items:[{Slot:0b,id:\"minecraft:diamond\",count:2}]}",
         "entity @e[type=item,nbt={Item:{id:\"minecraft:diamond\",count:6}}]",
+        "data block 13 100 8 {lock:{items:[\"demo:ruby\",\"minecraft:diamond\"]}}",
+        "entity @e[type=item_display,nbt={item:{id:\"demo:ruby\",components:{\"minecraft:lock\":{items:\"demo:ruby\"}}}}]",
     ] {
         run(game, lp, &format!("execute if {test}"));
     }
@@ -240,7 +283,7 @@ fn check_world(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
 
 /// Every place a typed or data-driven old ID reaches the game.
 fn check_old_ids(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
-    for command in [
+    let commands = [
         "setblock 8 101 8 demo:older_crate[facing=west]{Amount:3}",
         "execute if block 8 101 8 demo:crate[facing=west]{Amount:3}",
         "execute if block 8 101 8 demo:old_crate[facing=west]",
@@ -262,6 +305,11 @@ fn check_old_ids(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
         "execute if items block 11 100 8 container.0 #stale:gems",
         "loot replace block 9 100 8 container.1 loot stale:gift",
         "execute if data block 9 100 8 {Items:[{Slot:1b,id:\"demo:ruby\",count:1}]}",
+        "loot replace block 9 100 8 container.5 loot stale:locked",
+        "execute if data block 9 100 8 {Items:[{Slot:5b,components:{\"minecraft:lock\":{items:\"demo:ruby\"}}}]}",
+        "item replace block 9 100 8 container.6 with chest[lock={items:\"demo:old_ruby\"}]",
+        "execute if data block 9 100 8 {Items:[{Slot:6b,components:{\"minecraft:lock\":{items:\"demo:ruby\"}}}]}",
+        "execute if items block 9 100 8 container.6 chest[lock={items:\"demo:old_ruby\"}]",
         "loot replace block 9 100 8 container.2 loot stale:known",
         "execute if data block 9 100 8 {Items:[{Slot:2b,id:\"minecraft:diamond\"}]}",
         "item replace block 9 100 8 container.3 with demo:crate[block_entity_data={id:\"demo:old_crate\",Amount:3}]",
@@ -283,9 +331,8 @@ fn check_old_ids(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
         "data merge block 12 101 8 {components:{\"minecraft:bundle_contents\":[{id:\"demo:old_gem\",count:1}]}}",
         "execute if data block 12 101 8 {components:{\"minecraft:bundle_contents\":[{id:\"minecraft:diamond\"}]}}",
         "setblock 12 101 8 air",
-    ] {
-        run(game, lp, command);
-    }
+    ];
+    run_all(game, lp, commands);
     let crafted = game.recipes().craft(
         &game.loop_context,
         &[Some(ItemStack::new("demo:ruby", 1))],
@@ -319,6 +366,146 @@ fn check_old_ids(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
             mod_api::__private::item_key(old).unwrap(),
             mod_api::__private::item_key(new).unwrap()
         );
+    }
+}
+
+/// Nothing a client is sent names an old ID: neither the data it joins with nor what commands show it.
+fn check_sent(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+    let mut wrong = Vec::new();
+    let mut clean = |what: &str, bytes: &[u8]| {
+        if let Some(at) = bytes.windows(8).position(|at| at == b"demo:old") {
+            let end = bytes.len().min(at + 40);
+            let old = String::from_utf8_lossy(&bytes[at.saturating_sub(80)..end]);
+            wrong.push(format!("{what}: {old}"));
+        }
+    };
+    open_fixture_hub(game, lp);
+    let guest = add_fixture_guest_listening(game, 12);
+    let hub = &mut game.server.lan.as_mut().unwrap().hub;
+    let sync = hub.sync().clone();
+    hub.update_guest(12, |guest| {
+        guest.loaded = true;
+        guest.load_timeout = 0;
+        guest.center = Some((0, 0));
+        guest.sent_chunks.extend([(0, 0)]);
+    })
+    .unwrap();
+    let mut registries = Writer::new();
+    for packet in sync.registry_packets(false, &game.server.level_shapes) {
+        <RegistryData as Codec<_>>::write(&packet, &mut registries);
+    }
+    for sent in [
+        "stale:keen",
+        "stale:ruby",
+        "stale:gift",
+        "demo:ruby",
+        "demo:crate",
+    ] {
+        let found = registries.data.windows(sent.len());
+        assert!(found.into_iter().any(|at| at == sent.as_bytes()), "{sent}");
+    }
+    clean("registries", &registries.data);
+    clean("recipes", &sync.recipes);
+    let mut progress = Progress::default();
+    progress.grant("stale:shown", "never", "2026-01-01 00:00:00 +0000");
+    let (advancements, _) = sync.advancements.first_snapshot(&sync, &progress, &[], 0);
+    assert!(advancements.windows(11).any(|at| at == b"stale:shown"));
+    clean("advancements", &advancements);
+    for command in [
+        "give guest12 chest[lock={items:\"demo:old_ruby\"}]".to_owned(),
+        "give guest12 demo:old_ruby[use_remainder={id:\"demo:old_gem\"},repairable={items:\"demo:old_ruby\"},can_break={blocks:\"demo:old_crate\"},debug_stick_state={}]".into(),
+        format!("give guest12 stick[item_name={TEXT}]"),
+        format!("tellraw guest12 {TEXT}"),
+        format!("title guest12 title {TEXT}"),
+        "dialog show guest12 stale:gift".into(),
+        "scoreboard objectives setdisplay sidebar shown".into(),
+        format!("scoreboard objectives modify shown numberformat fixed {TEXT}"),
+        "scoreboard players set guest12 shown 1".into(),
+        "team join shown guest12".into(),
+        format!("team modify shown prefix {TEXT}"),
+        "bossbar set stale:shown players guest12".into(),
+        format!("bossbar set stale:shown name {{text:\"d\",extra:[{TEXT}]}}"),
+        "particle block{block_state:\"demo:old_crate\"} 3 64 5 0 0 0 0 1".into(),
+        "particle item{item:{id:\"demo:old_ruby\",components:{\"minecraft:lock\":{items:\"demo:old_ruby\"}}}} 3 64 5 0 0 0 0 1".into(),
+        "setblock 3 64 7 chest{lock:{items:\"demo:old_ruby\"}}".into(),
+        format!("setblock 3 64 8 oak_sign{{front_text:{{messages:[{TEXT},\"\",\"\",\"\"]}}}}"),
+        "summon item_display 3 66 5 {item:{id:\"demo:old_ruby\",components:{\"minecraft:lock\":{items:\"demo:old_ruby\"}}}}".into(),
+        format!("summon text_display 3 66 5 {{text:{TEXT}}}"),
+        "summon area_effect_cloud 3 66 5 {Duration:200,custom_particle:{type:\"item\",item:\"demo:old_ruby\"}}".into(),
+    ] {
+        run(game, lp, &command);
+        game.tick_world(lp, true).unwrap();
+        let sent: Vec<u8> = guest
+            .try_iter()
+            .flat_map(|out| match out {
+                Out::Packet(body) => vec![body],
+                Out::Packets(bodies) => bodies,
+                Out::Disconnect(reason) => panic!("{command}: {reason:?}"),
+            })
+            .flatten()
+            .collect();
+        clean(&command, &sent);
+        if command.starts_with("give guest12 chest[lock") {
+            assert!(sent.windows(9).any(|at| at == b"demo:ruby"), "{command}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// No file of the world in `saves` names an old ID.
+fn check_saved(saves: &Path) {
+    use std::io::Read as _;
+    let mut folders = vec![saves.to_owned()];
+    let mut read = Vec::new();
+    let mut wrong = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let mut texts = Vec::new();
+            match path.extension().and_then(|extension| extension.to_str()) {
+                Some("mca") if !bytes.is_empty() => {
+                    for slot in bytes[..4096].as_chunks::<4>().0 {
+                        let at = (u32::from_be_bytes(*slot) >> 8) as usize * 4096;
+                        if at == 0 {
+                            continue;
+                        }
+                        let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+                        assert_eq!(bytes[at + 4], 2, "a zlib chunk in {path:?}");
+                        let mut text = Vec::new();
+                        flate2::read::ZlibDecoder::new(&bytes[at + 5..at + 4 + len as usize])
+                            .read_to_end(&mut text)
+                            .unwrap();
+                        texts.push(text);
+                    }
+                }
+                Some("dat") if bytes.starts_with(&[0x1f, 0x8b]) => {
+                    let mut text = Vec::new();
+                    flate2::read::GzDecoder::new(&bytes[..])
+                        .read_to_end(&mut text)
+                        .unwrap();
+                    texts.push(text);
+                }
+                Some("dat_old") => continue,
+                _ => texts.push(bytes),
+            }
+            for text in texts {
+                if let Some(at) = text.windows(8).position(|at| at == b"demo:old") {
+                    let end = text.len().min(at + 40);
+                    let old = String::from_utf8_lossy(&text[at.saturating_sub(80)..end]);
+                    wrong.push(format!("{path:?}: {old}"));
+                }
+            }
+            read.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for file in ["level.dat", "world_gen_settings.dat", "r.0.0.mca"] {
+        assert!(read.iter().any(|name| name == file), "{file}: {read:?}");
     }
 }
 
@@ -382,6 +569,7 @@ fn a_world_saved_under_old_ids_opens_and_saves_under_the_new_ones() {
         "aliased" => stale_data(&home, &saves),
         "after" => {
             std::fs::remove_dir_all(saves.join("datapacks")).unwrap();
+            check_saved(&saves);
             ModsState::default()
         }
         _ => ModsState::default(),
@@ -403,11 +591,20 @@ fn a_world_saved_under_old_ids_opens_and_saves_under_the_new_ones() {
             match stage.as_str() {
                 "before" => {
                     for command in [
+                        format!("scoreboard objectives add shown dummy {TEXT}"),
+                        format!("team add shown {TEXT}"),
+                        format!("bossbar add stale:shown {TEXT}"),
+                    ] {
+                        run(game, lp, &command);
+                    }
+                    for command in [
                         "setblock 8 100 8 demo:old_crate[facing=east]{Amount:7}",
                         "setblock 9 100 8 demo:old_barrel[facing=up]{Items:[{Slot:4b,id:\"demo:old_ruby\",count:3}]}",
                         "setblock 10 100 8 chest{Items:[{Slot:0b,id:\"demo:old_ruby\",count:5,components:{\"minecraft:custom_name\":\"Keepsake\"}},{Slot:1b,id:\"demo:old_crate\",count:1,components:{\"minecraft:block_entity_data\":{id:\"demo:old_crate\",Amount:9}}}]}",
                         "setblock 11 100 8 hopper{Items:[{Slot:0b,id:\"demo:old_gem\",count:2}]}",
                         "summon item 8.5 105 8.5 {Item:{id:\"demo:old_gem\",count:6},NoGravity:1b,PickupDelay:32767s}",
+                        "setblock 13 100 8 chest{lock:{items:[\"demo:old_ruby\",\"demo:old_gem\"]}}",
+                        "summon item_display 8.5 105 8.5 {item:{id:\"demo:old_ruby\",count:1,components:{\"minecraft:lock\":{items:\"demo:old_ruby\"}}}}",
                     ] {
                         run(game, lp, command);
                     }
@@ -419,6 +616,7 @@ fn a_world_saved_under_old_ids_opens_and_saves_under_the_new_ones() {
                     // Moving the entity marks its chunk for saving, as the block changes above did.
                     run(game, lp, "tp @e[type=item] 8.5 106 8.5");
                     check_hidden(game, lp);
+                    check_sent(game, lp);
                 }
                 _ => {
                     check_world(game, lp);
