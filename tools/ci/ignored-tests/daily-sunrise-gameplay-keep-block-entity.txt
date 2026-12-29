@@ -4,6 +4,7 @@ sunrise-gameplay game::server_side::keep_block_entity_tests::a_bulk_edit_ends_a_
 sunrise-gameplay game::server_side::keep_block_entity_tests::a_clone_copies_a_content_hoppers_cooldown lib daily resources
 sunrise-gameplay game::server_side::keep_block_entity_tests::a_clone_keeps_what_the_level_holds_beside_a_container lib daily resources
 sunrise-gameplay game::server_side::keep_block_entity_tests::a_clone_of_a_kept_container_has_the_new_blocks_type lib daily resources
+sunrise-gameplay game::server_side::keep_block_entity_tests::a_clone_places_a_chest_after_the_solid_block_that_clears_its_cell lib daily resources
 sunrise-gameplay game::server_side::keep_block_entity_tests::a_clone_writes_again_over_the_block_on_place_left lib daily resources
 sunrise-gameplay game::server_side::keep_block_entity_tests::a_command_checks_a_kept_block_entity_after_on_place lib daily resources
 sunrise-gameplay game::server_side::keep_block_entity_tests::a_committed_write_checks_a_kept_block_entity_after_on_place lib daily resources

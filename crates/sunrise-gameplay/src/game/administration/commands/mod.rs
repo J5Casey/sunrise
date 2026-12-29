@@ -1341,7 +1341,7 @@ impl crate::game::ServerGame<'_> {
             .map_err(|_| err("argument.block.id.invalid", &[&input.id]))
     }
     /// Place a state like BlockInput.place: false when nothing changed.
-    /// `BlockInput.place` for a block of a command. `command`: `/setblock`, `/fill` and `/clone` place with
+    /// `BlockInput.place` for a block of a command. `command`: `/setblock` and `/fill` place with
     /// `UPDATE_CLIENTS | UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`, so `Level.setBlock` notifies no neighbour,
     /// and send that notice themselves once the shape updates are done (`update_neighbours_on_block_set`):
     /// a block those shape updates pop off is gone before its neighbours are told of it.

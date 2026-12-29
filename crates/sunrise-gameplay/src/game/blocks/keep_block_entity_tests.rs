@@ -1202,6 +1202,74 @@ fn a_clone_writes_again_over_the_block_on_place_left() {
     });
 }
 
+/// A solid block whose `onPlace` sets the block to the west to air.
+#[derive(Clone)]
+struct ClearsWest;
+
+#[mod_api::sunrise_part]
+impl BlockPart for ClearsWest {
+    fn on_place(&self, level: &mut dyn LevelWriteHost, event: &mut OnPlaceEvent) {
+        let p = event.pos;
+        let air = level.block_state_id("minecraft:air").expect("air");
+        level.set_block(
+            [p.x - 1, p.y, p.z],
+            air,
+            BlockUpdateFlags::from_bits_retain(3),
+        );
+    }
+}
+
+#[mod_api::__subscriptions]
+impl Hooks for ClearsWest {
+    fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+        let bare = r.block_key("keepbe:bare");
+        r.block_part(bare, self.clone());
+    }
+}
+
+/// `CloneCommands` has every cell a barrier and every solid block in before the first block with a
+/// block entity: what a solid block's `onPlace` does to a chest's cell is over by then.
+#[test]
+#[ignore = "daily"]
+fn a_clone_places_a_chest_after_the_solid_block_that_clears_its_cell() {
+    if run_fresh_cases(
+        "game::server_side::keep_block_entity_tests::a_clone_places_a_chest_after_the_solid_block_that_clears_its_cell",
+        "SUNRISE_KEEP_BE_CLONE_ORDER_CHILD",
+        &["clone_order"],
+    ) {
+        return;
+    }
+    let mods: mod_api::Mods = vec![ModEntry::new("clears", Box::new(ClearsWest))].into();
+    sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+    mod_platform::testing::with_mods(mods, || {
+        with_keep_be_game("clone_order", |game, lp| {
+            let chest = "minecraft:chest";
+            let (bare, air) = (state(game, "keepbe:bare"), state(game, "minecraft:air"));
+            for (old, mode) in ["minecraft:air", "minecraft:barrel"]
+                .into_iter()
+                .flat_map(|old| ["", " replace move", " strict"].map(|mode| (old, mode)))
+            {
+                let world = &mut lp.common.lv.world;
+                world.set(7, 64, 4, bare).unwrap();
+                world.set(5, 64, 4, air).unwrap();
+                seed_at(game, lp, SOURCE, chest, Some(chest));
+                seed(game, lp, old, (old != "minecraft:air").then_some(old));
+                assert!(game.run_command(lp, &format!("clone 6 64 4 7 64 4 4 64 4{mode}")));
+                let world = &lp.common.lv.world;
+                let case = format!("over {old}{mode}");
+                assert_eq!(world.block(4, 64, 4), state(game, chest), "{case}");
+                assert_eq!(world.block(5, 64, 4), bare, "{case}");
+                assert_eq!(entity(lp), Some((chest.to_owned(), 7)), "{case}");
+                let moved = mode.ends_with("move");
+                assert_eq!(world.block(6, 64, 4) == air, moved, "{case}");
+                assert_eq!(world.block(7, 64, 4) == air, moved, "{case}");
+                assert_eq!(world.block_entities.get(&SOURCE).is_none(), moved, "{case}");
+                assert_eq!(dropped(lp), 0, "{case}");
+            }
+        });
+    });
+}
+
 /// A container's name, components and stack limit are cloned; one with none gets no saved row.
 #[test]
 #[ignore = "daily"]

@@ -15,10 +15,7 @@ use sunrise_level::chunk::Chunk;
 pub(crate) fn game<'a>(
     resources: &'a mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
 ) -> sunrise_gameplay::game::ServerGame<'a> {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .expect("set SUNRISE_TEST_RESOURCES to prepared resources"),
-    );
+    let root = crate::prepared_test_root::prepared_root(&[]);
     let settings = Settings::default();
     let loaded = load_resources(
         sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
@@ -87,6 +84,24 @@ pub(crate) fn load_chunk_in(
         .then_some(lp.common.lv.dim())
         .filter(|_| game.set_root_dim(lp, back).is_ok());
     assert_eq!(lp.common.lv.dim(), back, "back in the first level");
+}
+
+/// The block at `pos`, by name.
+fn block_name(
+    game: &sunrise_gameplay::game::ServerGame<'_>,
+    lp: &sunrise_gameplay::game::server_side::ServerTurn,
+    [x, y, z]: [i32; 3],
+) -> std::sync::Arc<str> {
+    let state = lp.common.lv.world.block(x, y, z);
+    game.common.res.facts().get(state).name.clone()
+}
+
+/// How many block ticks wait at `pos`.
+fn waiting(lp: &sunrise_gameplay::game::server_side::ServerTurn, [x, y, z]: [i32; 3]) -> usize {
+    let at = sunrise_core::position::BlockPos::new(x, y, z);
+    let ticks = &lp.common.lv.block_ticks.blocks;
+    let queued = ticks.chunk(at.chunk()).unwrap().queued();
+    queued.iter().filter(|tick| tick.pos == at).count()
 }
 
 #[allow(unused_imports)]
@@ -323,6 +338,110 @@ fn a_clone_preserves_container_lock_and_custom_name_across_modes() {
                 "overwritten chest has no lock in data get"
             );
         });
+    });
+}
+
+/// The solid blocks are in before a block that hangs on one, whichever way it hangs: the blocks
+/// placed around it do not break it. Read off Java 26.3's own server.
+#[test]
+#[ignore = "daily"]
+fn a_clone_places_what_a_block_hangs_on_first() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.with_turn(|game, lp| {
+        load_chunk(game, lp, 0, 0);
+        for (row, (block, mode)) in (0..).zip([
+            ("vine[south=true]", ""),
+            ("vine[south=true]", " replace move"),
+            ("wall_torch[facing=north]", ""),
+            ("ladder[facing=north]", " strict"),
+        ]) {
+            let y = 200 + 3 * row;
+            for command in [
+                format!("setblock 3 {y} 6 stone"),
+                format!("setblock 4 {y} 5 stone"),
+                format!("setblock 3 {y} 5 {block}"),
+                format!("clone 3 {y} 5 4 {y} 6 8 {y} 5{mode}"),
+                format!("execute if block 8 {y} 5 {block}"),
+                format!("execute if block 8 {y} 6 stone"),
+                format!("execute if block 9 {y} 5 stone"),
+            ] {
+                assert!(run(game, lp, &command).0, "{block}{mode}: {command}");
+            }
+        }
+        assert_eq!(lp.common.lv.bodies.items.iter().len(), 0);
+    });
+}
+
+/// A `move` onto part of its own source: the notices of the end name the block that was at each
+/// destination before the source was cleared, so a lever, a wire or a powered rail that went away
+/// there tells the blocks around its support (`affectNeighborsAfterRemoval`). A lamp left lit with
+/// no power, under that support, shows it. Read off Java 26.3's own server.
+#[test]
+#[ignore = "daily"]
+fn an_overlapping_move_tells_neighbours_of_the_block_that_was_there() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.with_turn(|game, lp| {
+        load_chunk(game, lp, 0, 0);
+        for (row, (block, mode, told)) in (0..).zip([
+            ("lever[face=floor,powered=true]", "", true),
+            ("lever[face=floor,powered=true]", " strict", false),
+            ("redstone_wire", "", true),
+            ("detector_rail[powered=true]", "", true),
+            ("rail", "", false),
+            ("stone", "", false),
+        ]) {
+            let y = 200 + 5 * row;
+            for command in [
+                format!("setblock 2 {} 5 stone", y + 1),
+                format!("setblock 3 {} 5 stone", y + 1),
+                format!("setblock 3 {y} 5 redstone_lamp[lit=true] strict"),
+                format!("setblock 3 {} 5 {block} strict", y + 2),
+                format!("setblock 4 {} 5 gold_block", y + 2),
+            ] {
+                assert!(game.run_command(lp, &command), "{command}");
+            }
+            assert_eq!(waiting(lp, [3, y, 5]), 0, "{block}{mode}: nothing told yet");
+            let top = y + 2;
+            let clone = format!("clone 3 {top} 5 4 {top} 5 2 {top} 5{mode} replace move");
+            assert!(game.run_command(lp, &clone), "{clone}");
+            let id = block.split('[').next().unwrap();
+            assert_eq!(
+                &*block_name(game, lp, [2, top, 5]),
+                format!("minecraft:{id}"),
+                "{block}{mode}"
+            );
+            assert_eq!(&*block_name(game, lp, [3, top, 5]), "minecraft:gold_block");
+            assert_eq!(&*block_name(game, lp, [4, top, 5]), "minecraft:air");
+            let ticks = usize::from(told);
+            assert_eq!(waiting(lp, [3, y, 5]), ticks, "{block}{mode}");
+        }
+    });
+}
+
+/// A `move` sets its source to air with a full `Level.setBlock`, so the blocks beside it hear of
+/// it, unless it is `strict`. Read off Java 26.3's own server.
+#[test]
+#[ignore = "daily"]
+fn a_move_tells_the_neighbours_of_its_source() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.with_turn(|game, lp| {
+        load_chunk(game, lp, 0, 0);
+        for (y, mode, told) in [(200, "", 1), (210, " strict", 0)] {
+            let top = y + 1;
+            for command in [
+                format!("setblock 3 {y} 5 redstone_lamp[lit=true] strict"),
+                format!("setblock 3 {top} 5 stone strict"),
+                format!("clone 3 {top} 5 3 {top} 5 8 {top} 5{mode} replace move"),
+            ] {
+                assert!(game.run_command(lp, &command), "{command}");
+            }
+            assert_eq!(&*block_name(game, lp, [3, top, 5]), "minecraft:air");
+            assert_eq!(&*block_name(game, lp, [8, top, 5]), "minecraft:stone");
+            assert_eq!(waiting(lp, [3, y, 5]), told, "{mode}");
+        }
     });
 }
 
