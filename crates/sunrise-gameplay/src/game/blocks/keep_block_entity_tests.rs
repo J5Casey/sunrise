@@ -126,6 +126,18 @@ fn keep_be_root(dir: &Path) -> std::path::PathBuf {
             "data/keepbe/tags/block/crates.json",
             br#"{"values":["keepbe:mixed_crate","keepbe:barrel_crate"]}"#,
         ),
+        (
+            "data/keepbe/sunrise/block/husk.json",
+            br##"{"template":"minecraft:stone","keep_block_entity_from":"#keepbe:boxes"}"##,
+        ),
+        (
+            "data/keepbe/sunrise/block/slow_hopper.json",
+            br#"{"template":"minecraft:hopper"}"#,
+        ),
+        (
+            "data/keepbe/sunrise/block/counter.json",
+            br#"{"template":"minecraft:comparator"}"#,
+        ),
     ];
     fs::write(&path, Package::write_files(manifest, files).unwrap()).unwrap();
     let package = Package::read(&path).unwrap();
@@ -155,6 +167,7 @@ fn with_keep_be_game(label: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut Se
             ("keepbe:plain_a".into(), "keepbe:plain_be".into()),
             ("keepbe:plain_b".into(), "keepbe:plain_be".into()),
             ("keepbe:vault".into(), "keepbe:vault_be".into()),
+            ("keepbe:counter".into(), "keepbe:counter_be".into()),
         ]
         .into(),
         vec![
@@ -162,16 +175,19 @@ fn with_keep_be_game(label: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut Se
             "keepbe:hopper_be".into(),
             "keepbe:plain_be".into(),
             "keepbe:vault_be".into(),
+            "keepbe:counter_be".into(),
             "minecraft:chest".into(),
             "minecraft:trapped_chest".into(),
             "minecraft:barrel".into(),
             "minecraft:comparator".into(),
+            "minecraft:hopper".into(),
         ],
         [
             "keepbe:box_be".into(),
             "keepbe:hopper_be".into(),
             "keepbe:plain_be".into(),
             "keepbe:vault_be".into(),
+            "keepbe:counter_be".into(),
         ],
     );
     for (block, kind) in CRATES {
@@ -191,6 +207,15 @@ fn with_keep_be_game(label: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut Se
         types.template(block.into(), comparator.into(), comparator.into());
         types.add_valid(block, comparator).unwrap();
     }
+    let hopper = "minecraft:hopper";
+    types.template("keepbe:slow_hopper".into(), hopper.into(), hopper.into());
+    types.add_valid("keepbe:slow_hopper", hopper).unwrap();
+    // None of its own, but accepted for a box's.
+    types.add_valid("keepbe:husk", "keepbe:box_be").unwrap();
+    // One of its own, and accepted for a comparator's as well.
+    types
+        .add_valid("keepbe:counter", "minecraft:comparator")
+        .unwrap();
     sunrise_game_data::block_entity_types::install(types).unwrap();
     let dir = std::env::temp_dir().join(format!(
         "sunrise-keep-be-{label}-{}-{:?}",
@@ -262,7 +287,12 @@ fn seed_at(
     let world = &mut lp.common.lv.world;
     world.block_entities.remove(&pos);
     world.set(pos.0, pos.1, pos.2, state(game, name)).unwrap();
-    let mut items = vec![None; 27];
+    let slots = if kind == Some("minecraft:hopper") {
+        5
+    } else {
+        27
+    };
+    let mut items = vec![None; slots];
     items[0] = Some(ItemStack::new("minecraft:diamond", 7));
     let entity = match (kind, kind.and_then(ItemContainerKind::of_type)) {
         (None, _) => return,
@@ -979,7 +1009,9 @@ fn save_and_reload(game: &mut ServerGame<'_>, lp: &mut ServerTurn) -> Tag {
     let at = |tag: &&Tag| {
         ["x", "y", "z"].map(|axis| tag.get(axis).cloned()) == AT.map(|v| Some(Tag::Int(v)))
     };
-    tags.iter().find(at).expect("a block entity saved").clone()
+    let saved: Vec<_> = tags.iter().filter(at).collect();
+    assert_eq!(saved.len(), 1, "one block entity saved: {saved:?}");
+    saved[0].clone()
 }
 
 /// `BlockEntity.saveWithFullMetadata` and `loadStatic`: a block entity is saved and loaded by its
@@ -1119,12 +1151,12 @@ fn a_command_checks_a_kept_block_entity_after_on_place() {
     });
 }
 
-/// `CloneCommands`: the cloned data is saved with the type of the block `onPlace` left there.
+/// `CloneCommands` writes a block with a block entity twice, so `onPlace` runs twice unless `strict`.
 #[test]
 #[ignore = "daily"]
-fn a_clone_loads_into_the_block_entity_of_the_block_on_place_left() {
+fn a_clone_writes_again_over_the_block_on_place_left() {
     if run_fresh_cases(
-        "game::server_side::keep_block_entity_tests::a_clone_loads_into_the_block_entity_of_the_block_on_place_left",
+        "game::server_side::keep_block_entity_tests::a_clone_writes_again_over_the_block_on_place_left",
         "SUNRISE_KEEP_BE_CLONE_ON_PLACE_CHILD",
         &["clone_on_place"],
     ) {
@@ -1136,40 +1168,90 @@ fn a_clone_loads_into_the_block_entity_of_the_block_on_place_left() {
     mod_platform::testing::with_mods(mods, || {
         with_keep_be_game("clone_on_place", |game, lp| {
             let (source, barrel) = ("keepbe:barrel_crate", "minecraft:barrel");
-            seed_at(game, lp, SOURCE, source, Some(barrel));
+            for (mode, block, held, on_ground) in [
+                (
+                    "",
+                    "keepbe:trapped_crate",
+                    ("minecraft:trapped_chest", 0),
+                    vec![("minecraft:diamond", 7)],
+                ),
+                (" strict", source, (barrel, 7), vec![]),
+            ] {
+                assert!(game.run_command(lp, "setblock 4 64 4 stone"));
+                seed_at(game, lp, SOURCE, source, Some(barrel));
+                assert!(game.run_command(lp, &format!("{CLONE}{mode}")), "{mode}");
+                let landed = state(game, block);
+                let held = Some((held.0.to_owned(), held.1));
+                assert_eq!(lp.common.lv.world.block(4, 64, 4), landed, "{mode}");
+                assert_eq!(entity(lp), held, "{mode}");
+                let drops: Vec<_> = (lp.common.lv.bodies.items.iter())
+                    .map(|(_, item)| (item.stack.item.to_string(), item.stack.count))
+                    .collect();
+                let on_ground: Vec<_> = (on_ground.into_iter())
+                    .map(|(item, count)| (item.to_owned(), count))
+                    .collect();
+                assert_eq!(drops, on_ground, "{mode}");
+
+                save_and_reload(game, lp);
+                assert_eq!(lp.common.lv.world.block(4, 64, 4), landed, "{mode}");
+                assert_eq!(entity(lp), held, "{mode}, loaded");
+                game.run_command(lp, "kill @e[type=item]");
+                assert_eq!(dropped(lp), 0);
+            }
+        });
+    });
+}
+
+/// A container's name, components and stack limit are cloned; one with none gets no saved row.
+#[test]
+#[ignore = "daily"]
+fn a_clone_keeps_what_the_level_holds_beside_a_container() {
+    if run_fresh_cases(
+        "game::server_side::keep_block_entity_tests::a_clone_keeps_what_the_level_holds_beside_a_container",
+        "SUNRISE_KEEP_BE_CLONE_BESIDE_CHILD",
+        &["clone_beside"],
+    ) {
+        return;
+    }
+    with_keep_be_game("clone_beside", |game, lp| {
+        let has_row = |lp: &ServerTurn| {
+            let saved = lp.common.lv.world.chunks[&(0, 0)].saved.as_ref();
+            saved.is_some_and(|saved| saved.block_entity_sources.iter().any(|(p, _)| *p == KEY))
+        };
+        for (block, kind) in CRATES {
+            seed_at(game, lp, SOURCE, block, Some(kind));
+            assert!(game.run_command(lp, CLONE));
+            let held = Some((kind.to_owned(), 7));
+            assert_eq!(entity(lp), held, "{block}");
+            assert!(!has_row(lp), "{block}: nothing to keep");
+
             assert!(game.run_command(lp, "data merge block 6 64 4 {CustomName:\"Box\"}"));
-            let components = Tag::compound([(
-                "minecraft:custom_data",
-                Tag::compound([("mark", Tag::Int(3))]),
-            )]);
+            let mark = Tag::compound([("mark", Tag::Int(3))]);
+            let components = Tag::compound([("minecraft:custom_data", mark)]);
             let world = &mut lp.common.lv.world;
             let mut extras = world.block_entity_extras(SOURCE);
             extras.source = Some(Tag::compound([
-                ("id", Tag::String(barrel.into())),
+                ("id", Tag::String(kind.into())),
                 ("x", Tag::Int(SOURCE.0)),
                 ("y", Tag::Int(SOURCE.1)),
                 ("z", Tag::Int(SOURCE.2)),
                 ("components", components.clone()),
             ]));
             world.set_block_entity_extras(SOURCE, extras);
-
+            world.set_container_stack_limit(SOURCE, 13);
             assert!(game.run_command(lp, CLONE));
-            let landed = state(game, "keepbe:trapped_crate");
-            let held = Some(("minecraft:trapped_chest".to_owned(), 7));
-            assert_eq!(lp.common.lv.world.block(4, 64, 4), landed);
-            assert_eq!(entity(lp), held, "cloned");
-            assert_eq!(dropped(lp), 0);
+            let limit = |lp: &ServerTurn| lp.common.lv.world.container_stack_limit(KEY);
+            assert_eq!((entity(lp), limit(lp)), (held.clone(), Some(13)), "{block}");
 
             let saved = save_and_reload(game, lp);
-            assert_eq!(
-                saved.get("id"),
-                Some(&Tag::String("minecraft:trapped_chest".into()))
-            );
+            assert_eq!(saved.get("id"), Some(&Tag::String(kind.into())));
             assert_eq!(saved.get("CustomName"), Some(&Tag::String("Box".into())));
-            assert_eq!(saved.get("components"), Some(&components));
-            assert_eq!(lp.common.lv.world.block(4, 64, 4), landed);
-            assert_eq!(entity(lp), held, "loaded");
-        });
+            assert_eq!(saved.get("components"), Some(&components), "{block}");
+            let loaded = (entity(lp), limit(lp));
+            assert_eq!(loaded, (held, Some(13)), "{block}, loaded");
+            lp.common.lv.world.forget_block_entity_source(SOURCE);
+            lp.common.lv.world.block_names.remove(&SOURCE);
+        }
     });
 }
 
@@ -1276,6 +1358,229 @@ fn a_bulk_edit_decides_each_write_of_a_position_in_order() {
                 let entity = world.block_entities.get(&pos).expect(block);
                 assert_eq!(entity.id(), kind, "{block}, transaction {transaction}");
                 assert_eq!(entity.slots().len(), slots, "{block}");
+            }
+        }
+    });
+}
+
+/// `HopperBlockEntity.saveAdditional`: `/clone` copies the transfer cooldown, a content hopper's too.
+#[test]
+#[ignore = "daily"]
+fn a_clone_copies_a_content_hoppers_cooldown() {
+    if run_fresh_cases(
+        "game::server_side::keep_block_entity_tests::a_clone_copies_a_content_hoppers_cooldown",
+        "SUNRISE_KEEP_BE_CLONE_HOPPER_CHILD",
+        &["clone_hopper"],
+    ) {
+        return;
+    }
+    with_keep_be_game("clone_hopper", |game, lp| {
+        use sunrise_gameplay_common::hoppers::HopperState;
+        let hopper = "minecraft:hopper";
+        for block in [hopper, "keepbe:slow_hopper"] {
+            assert!(game.run_command(lp, "setblock 4 64 4 stone"));
+            for cooldown in [Some(8), None] {
+                seed_at(game, lp, SOURCE, block, Some(hopper));
+                lp.lv.hoppers.remove(&SOURCE);
+                if let Some(cooldown) = cooldown {
+                    let state = HopperState::with_cooldown(cooldown);
+                    lp.lv.hoppers.insert(SOURCE, state);
+                }
+                assert!(game.run_command(lp, CLONE), "{block}");
+                assert_eq!(entity(lp), Some((hopper.to_owned(), 7)), "{block}");
+                let copied = game.hopper_cooldown(lp, KEY);
+                assert_eq!(copied, cooldown.unwrap_or(-1), "{block}");
+            }
+        }
+    });
+}
+
+/// Gives `keepbe:counter` item slots.
+struct CounterSlots;
+
+#[mod_api::__subscriptions]
+impl Hooks for CounterSlots {
+    fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+        let counter = r.block_key("keepbe:counter");
+        let slots = mod_api::ModContainer {
+            slots: 27,
+            ..Default::default()
+        };
+        r.block_container(&counter, slots);
+    }
+}
+
+/// A block on the comparator's template with slots of its own is cloned and saved with them.
+#[test]
+#[ignore = "daily"]
+fn a_comparator_block_with_its_own_slots_is_cloned_and_saved_with_them() {
+    if run_fresh_cases(
+        "game::server_side::keep_block_entity_tests::a_comparator_block_with_its_own_slots_is_cloned_and_saved_with_them",
+        "SUNRISE_KEEP_BE_CLONE_COUNTER_CHILD",
+        &["clone_counter"],
+    ) {
+        return;
+    }
+    let mods: mod_api::Mods = vec![ModEntry::new("slots", Box::new(CounterSlots))].into();
+    sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+    mod_platform::testing::with_mods(mods, || {
+        with_keep_be_game("clone_counter", |game, lp| {
+            let (block, own) = ("keepbe:counter", "keepbe:counter_be");
+            let output = |lp: &mut ServerTurn, (x, y, z)| {
+                let outputs = &mut lp.common.lv.block_ticks.comparator_outputs;
+                outputs.insert(BlockPos::new(x, y, z), 9);
+            };
+            output(lp, SOURCE);
+            seed_at(game, lp, SOURCE, block, Some(own));
+            assert!(game.run_command(lp, CLONE));
+            let held = Some((own.to_owned(), 7));
+            assert_eq!(entity(lp), held);
+            output(lp, KEY);
+            let saved = save_and_reload(game, lp);
+            assert_eq!(saved.get("id"), Some(&Tag::String(own.into())));
+            assert_eq!(entity(lp), held, "loaded");
+        });
+    });
+}
+
+/// What `onPlace` puts there at a commit keeps the level's block entity, as with no transaction.
+#[test]
+#[ignore = "daily"]
+fn a_committed_write_checks_a_kept_block_entity_after_on_place() {
+    if run_fresh_cases(
+        "game::server_side::keep_block_entity_tests::a_committed_write_checks_a_kept_block_entity_after_on_place",
+        "SUNRISE_KEEP_BE_COMMIT_ON_PLACE_CHILD",
+        &["commit_on_place"],
+    ) {
+        return;
+    }
+    let landing = Landing("keepbe:landing_crate");
+    let mods: mod_api::Mods = vec![ModEntry::new("landing", Box::new(landing))].into();
+    sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+    mod_platform::testing::with_mods(mods, || {
+        with_keep_be_game("commit_on_place", |game, lp| {
+            let (chest, barrel) = ("minecraft:chest", "keepbe:barrel_crate");
+            let kept = Some((chest.to_owned(), 7));
+            seed(game, lp, chest, Some(chest));
+            let live = generation(lp);
+            mod_set_block(game, lp, barrel);
+            assert_eq!((entity(lp), generation(lp)), (kept.clone(), live), "live");
+
+            // A commit runs `onPlace` for the last write of a cell only, over the entity that made.
+            let own = Some(("minecraft:barrel".to_owned(), 0));
+            for (writes, held, drops) in [
+                (&[barrel][..], &kept, 0),
+                (&["minecraft:stone", barrel], &own, 1),
+                (&[barrel, "minecraft:stone", barrel], &own, 0),
+            ] {
+                for (nested, commit) in [(false, true), (true, true), (false, false), (true, false)]
+                {
+                    let case = format!("{writes:?}, nested {nested}, commit {commit}");
+                    seed(game, lp, chest, Some(chest));
+                    let (first, before) = (generation(lp), dropped(lp));
+                    let done = game.storage_transaction(lp, |game, lp, _| {
+                        for name in writes {
+                            if nested {
+                                let written = game.storage_transaction(lp, |game, lp, _| {
+                                    mod_set_block(game, lp, name);
+                                    Ok::<_, ()>(())
+                                });
+                                assert_eq!(written, Ok(()));
+                            } else {
+                                mod_set_block(game, lp, name);
+                            }
+                        }
+                        assert_eq!(entity(lp), own, "{case}: in the transaction");
+                        if commit { Ok(()) } else { Err(()) }
+                    });
+                    assert_eq!(done.is_ok(), commit);
+                    let landed = if commit {
+                        "keepbe:landing_crate"
+                    } else {
+                        chest
+                    };
+                    assert_eq!(
+                        lp.common.lv.world.block(4, 64, 4),
+                        state(game, landed),
+                        "{case}"
+                    );
+                    let (held, drops) = if commit { (held, drops) } else { (&kept, 0) };
+                    assert_eq!(entity(lp), *held, "{case}");
+                    assert_eq!(generation(lp) == first, *held == kept, "{case}");
+                    assert_eq!(dropped(lp) - before, drops, "{case}");
+                }
+            }
+        });
+    });
+}
+
+/// `edit_blocks` takes away the block entity a block kept, though that block has none of its own.
+#[test]
+#[ignore = "daily"]
+fn a_bulk_edit_ends_a_block_entity_its_block_only_kept() {
+    if run_fresh_cases(
+        "game::server_side::keep_block_entity_tests::a_bulk_edit_ends_a_block_entity_its_block_only_kept",
+        "SUNRISE_KEEP_BE_BULK_KEPT_CHILD",
+        &["bulk_kept"],
+    ) {
+        return;
+    }
+    with_keep_be_game("bulk_kept", |game, lp| {
+        let (husk, kind) = ("keepbe:husk", "keepbe:box_be");
+        let held = Some((kind.to_owned(), 7));
+        for written in [
+            &["minecraft:dirt"][..],
+            &[husk, "minecraft:dirt"],
+            &["minecraft:dirt", husk],
+        ] {
+            let edit = BlockEdit {
+                palette: (written.iter())
+                    .map(|name| state(game, name).try_into_api().unwrap())
+                    .collect(),
+                filters: vec![],
+                runs: (0..)
+                    .zip(written)
+                    .map(|(block, _)| BlockRun {
+                        x: KEY.0,
+                        y: KEY.1,
+                        z: KEY.2,
+                        block,
+                        height: 1,
+                        surface: None,
+                        only: None,
+                    })
+                    .collect(),
+            };
+            for old in [husk, "keepbe:copper_box"] {
+                let changed = written.len() as u64 - u64::from(written[0] == old);
+                for commit in [None, Some(true), Some(false)] {
+                    let case = format!("{old} to {written:?}, commit {commit:?}");
+                    seed(game, lp, "keepbe:copper_box", Some(kind));
+                    if old == husk {
+                        mod_set_block(game, lp, husk);
+                    }
+                    assert_eq!(entity(lp), held, "{case}");
+                    let first = generation(lp);
+                    let level = game.level(lp, "minecraft:overworld").unwrap();
+                    if let Some(commit) = commit {
+                        let done = game.storage_transaction(lp, |game, lp, _| {
+                            assert_eq!(level.edit_blocks(&mut game.at(lp), &edit), Ok(changed));
+                            if commit { Ok(()) } else { Err(()) }
+                        });
+                        assert_eq!(done.is_ok(), commit);
+                    } else {
+                        assert_eq!(level.edit_blocks(&mut game.at(lp), &edit), Ok(changed));
+                    }
+                    if commit == Some(false) {
+                        assert_eq!(lp.common.lv.world.block(4, 64, 4), state(game, old));
+                        assert_eq!((entity(lp), generation(lp)), (held.clone(), first));
+                    } else {
+                        let last = written[written.len() - 1];
+                        assert_eq!(lp.common.lv.world.block(4, 64, 4), state(game, last));
+                        assert_eq!(entity(lp), None, "{case}");
+                    }
+                    assert_eq!(dropped(lp), 0, "{case}");
+                }
             }
         }
     });

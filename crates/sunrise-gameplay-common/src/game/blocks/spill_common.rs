@@ -1459,7 +1459,7 @@ impl GameLevel<'_> {
                 }
             }
         } else {
-            removal::pre_remove(&name)
+            removal::pre_remove(sunrise_game_data::block_entity_types::factory_block(&name))
         };
         let mut neighbour_updates = 0;
         if side_effects {

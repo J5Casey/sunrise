@@ -258,7 +258,7 @@ impl crate::game::ServerGame<'_> {
                                 dest[2] + z - min[2],
                             ],
                             s,
-                            g.block_entity_nbt(lp, [x, y, z]),
+                            g.clone_data(lp, [x, y, z]),
                         ));
                     }
                 }
@@ -280,15 +280,33 @@ impl crate::game::ServerGame<'_> {
                 .assets
                 .registry
                 .default_state("minecraft:barrier");
+            let updated: Vec<_> = copies
+                .iter()
+                .map(|(_, to, ..)| (*to, lp.common.lv.world.block(to[0], to[1], to[2])))
+                .collect();
             let mut count = 0;
+            let mut loads = Vec::new();
             for (_, to, s, data) in copies {
                 let cleared = g.clear_clone_destination(lp, to);
-                g.place_state(lp, to, s, strict, false)?;
+                g.place_state(lp, to, s, strict, true)?;
                 // CloneCommands.clone counts a block only when Level.setBlock returned true.
                 if g.clone_writable(lp, to) && Some(s) != barrier {
                     count += 1;
                 }
-                g.load_clone_data(lp, to, data, cleared);
+                if cleared || data.is_some() {
+                    g.ensure_clone_entity(lp, to);
+                }
+                loads.extend(data.map(|data| (to, s, data)));
+            }
+            // Every block is in before a block entity loads, and each of those before any neighbour hears of one.
+            for (to, s, data) in loads {
+                g.load_clone_data(lp, to, data);
+                g.write_cloned_state_again(lp, to, s, strict)?;
+            }
+            if !strict {
+                for (to, previous) in updated.into_iter().rev() {
+                    g.update_neighbours_on_block_set(lp, to, previous)?;
+                }
             }
             // LevelTicks.copyAreaFrom: the block ticks pending anywhere in the
             // source box go to the same offset in the destination, before the

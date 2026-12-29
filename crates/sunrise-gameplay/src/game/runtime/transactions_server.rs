@@ -24,8 +24,9 @@ use sunrise_gameplay_common::game::transactions::{
     After, AfterAt, BlockReplay, BlockStep, BodyGuard, ClosingPhase, DeferredEffect, Frame, Kept,
     KeptAttachments, KeptBlock, KeptClick, KeptEnergy, KeptEquipment, KeptMenus, KeptMobEffects,
     KeptMobHealth, KeptPlayer, KeptPlayerHealth, KeptSlot, LevelJournal, LevelKey, LivingUndoFrame,
-    MenuDataJournal, PlayerKey, Pos, QuickMoveNotice, QuickMoveNoticeOutcome, QuickMoveSkip,
-    RemovedRow, StorageSettlement, Tagged, WindowGuard, entities, entities::TellState,
+    MenuDataJournal, PlacedRow, PlayerKey, Pos, QuickMoveNotice, QuickMoveNoticeOutcome,
+    QuickMoveSkip, RemovedRow, StorageSettlement, Tagged, WindowGuard, entities,
+    entities::TellState,
 };
 use sunrise_items::items::ItemStack;
 use sunrise_level::{
@@ -123,6 +124,8 @@ struct LevelRun {
     /// Positions whose block entity a write ended and whose landed block gets a new one.
     renewed: FxHashSet<Pos>, // LOOKUP
     detached: FxHashMap<Pos, RemovedRow>,                // LOOKUP
+    /// `LevelJournal::displaced`, for the landed blocks.
+    displaced: FxHashMap<Pos, PlacedRow>, // LOOKUP
     clean_groups: Vec<(Pos, ConnectionCell)>,
     cells: FxHashSet<Pos>,                                // LOOKUP
     told: FxHashSet<Result<Pos, Pos>>,                    // LOOKUP
@@ -141,6 +144,7 @@ impl LevelRun {
             absent: Default::default(),
             renewed: Default::default(),
             detached: Default::default(),
+            displaced: Default::default(),
             clean_groups: Vec::new(),
             cells: FxHashSet::default(),
             told: FxHashSet::default(),
@@ -2064,6 +2068,7 @@ impl crate::game::ServerGame<'_> {
         let key = journal.key;
         let mut run = LevelRun::new(key);
         run.blocks = std::mem::take(&mut journal.blocks);
+        run.displaced = std::mem::take(&mut journal.displaced);
         let watched = self.common.level_data.sculk_watched.clone();
         let b = self.common.res.behaviours();
         let facts = self.common.res.facts();
@@ -2359,21 +2364,11 @@ impl crate::game::ServerGame<'_> {
         let removal_runs =
             flags & sunrise_world::level::flags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS == 0;
         let mut removal_updates = None;
-        if let Some(mut removed) = detached
+        if let Some(removed) = detached
             && removal_runs
         {
             self.ensure_stateful_entity_table(lp);
-            let (updates, spawns, orbs) = self.with_level_access(lp, false, |_, level, _| {
-                let spawn_start = level.spill.spawns.len();
-                let orb_start = level.spill.orbs.len();
-                let pre = level.pre_remove_detached(at, was, true, &mut removed);
-                let updates = level.finish_remove_detached(at, was, pre, removed);
-                let spawns = level.spill.spawns.split_off(spawn_start);
-                let orbs = level.spill.orbs.split_off(orb_start);
-                (updates, spawns, orbs)
-            });
-            removal_updates = Some(updates);
-            self.publish_removal_spawns(lp, spawns, orbs);
+            removal_updates = Some(self.remove_detached_row(lp, at, was, removed));
         }
         if renewed {
             self.ensure_stateful_entity_table(lp);
@@ -2386,6 +2381,24 @@ impl crate::game::ServerGame<'_> {
                 }
             });
         }
+        // `LevelChunk.setBlockState` drops a kept block entity only after `onPlace`, which finds it.
+        let mut displaced = false;
+        let mut staged = None;
+        if let Some(row) = run.displaced.remove(&pos)
+            && lp.common.lv.world.block(pos.0, pos.1, pos.2) == now
+        {
+            let hopper = lp.lv.hoppers.remove(&pos);
+            staged = PlacedRow::take(&mut lp.common.lv.world, hopper, pos);
+            let hopper = row.put_back(&mut lp.common.lv.world, pos);
+            lp.lv.hoppers.extend(hopper.map(|hopper| (pos, hopper)));
+            displaced = true;
+        }
+        let mut settle = |world: &mut World| {
+            std::mem::take(&mut displaced).then(|| {
+                drop(PlacedRow::take(world, None, pos));
+                staged.take().and_then(|staged| staged.put_back(world, pos))
+            })
+        };
         self.with_level(lp, |b, level, ticks| {
             let changed = b.publish_committed_block(
                 level,
@@ -2396,6 +2409,13 @@ impl crate::game::ServerGame<'_> {
                 flags,
                 removal_updates.unwrap_or(0),
                 |level, at, _, state| {
+                    if let Some(hopper) = settle(level.world) {
+                        level.positions.hoppers.remove(&pos);
+                        level
+                            .positions
+                            .hoppers
+                            .extend(hopper.map(|hopper| (pos, hopper)));
+                    }
                     if !absent {
                         level.ensure_block_entity(at, entity_state, state);
                     }
@@ -2405,7 +2425,39 @@ impl crate::game::ServerGame<'_> {
                 level.finish_native_block([pos.0, pos.1, pos.2], was, now, true);
             }
         });
+        if lp.common.lv.world.block(pos.0, pos.1, pos.2) == now
+            && let Some(hopper) = settle(&mut lp.common.lv.world)
+        {
+            lp.lv.hoppers.remove(&pos);
+            lp.lv.hoppers.extend(hopper.map(|hopper| (pos, hopper)));
+        }
+        if let Some(staged) = staged
+            && staged.holds_items()
+        {
+            self.remove_detached_row(lp, at, now, staged.removed);
+        }
         let _ = self.server_process_level_events(lp);
+    }
+
+    /// `preRemoveSideEffects` and `removeBlockEntity` of a row out of its cell; the updates it owes.
+    fn remove_detached_row(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        at: BlockPos,
+        state: BlockStateId,
+        mut removed: RemovedRow,
+    ) -> u8 {
+        let (updates, spawns, orbs) = self.with_level_access(lp, false, |_, level, _| {
+            let spawn_start = level.spill.spawns.len();
+            let orb_start = level.spill.orbs.len();
+            let pre = level.pre_remove_detached(at, state, true, &mut removed);
+            let updates = level.finish_remove_detached(at, state, pre, removed);
+            let spawns = level.spill.spawns.split_off(spawn_start);
+            let orbs = level.spill.orbs.split_off(orb_start);
+            (updates, spawns, orbs)
+        });
+        self.publish_removal_spawns(lp, spawns, orbs);
+        updates
     }
 
     /// A panic in the notifications leaves storage committed: finish the removals and retirement the tell still owed.
