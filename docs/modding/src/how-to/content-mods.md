@@ -616,6 +616,14 @@ survival such as wall signs and torches reads): it is calculated from `collision
 template that forces solidity on or off keeps its answer, and a block that declares no shape keeps the
 template's. This is not render solidity and not sturdy-face support.
 
+Sturdy-face support (`BlockState.isFaceSturdy`, which torches, levers, repeaters, fences and the default
+spawn rule read) comes from the same shape, `collision_shapes`, else `shapes`, face by face for the
+`FULL`, `CENTER` and `RIGID` support types. An empty collision shape supports nothing on any side, and a
+block that declares no shape keeps the template's support. A template whose vanilla class has a support
+shape of its own keeps that rule: leaves, fence gates, mud, soul sand, snow layers, shulker boxes and
+chorus flowers keep the template's support, and hanging signs take it from the outline. A block with
+scaffolding's context collision supports as `minecraft:scaffolding` does.
+
 It likewise decides the redstone conductor bit (`BlockState.isRedstoneConductor`, which chests and
 hoppers read): the bit is set exactly when the shape (`collision_shapes`, else `shapes`) is the full
 cube, as vanilla's `isCollisionShapeFullBlock` tests, and cleared for any other shape. A template that
