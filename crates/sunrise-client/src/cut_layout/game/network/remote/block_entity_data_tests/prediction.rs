@@ -580,3 +580,169 @@ fn a_kept_server_change_under_a_prediction_restores_only_a_valid_entity() {
         seen.lock().unwrap().clear();
     });
 }
+
+/// `chain:second` keeps `chain:first`'s block entity and `chain:third` only the second's.
+fn with_chained_counters(
+    test: impl FnOnce(
+        &mut sunrise_client_gameplay::game::ClientGame<'_>,
+        &mut sunrise_client_gameplay::game::ClientTurn,
+    ),
+) {
+    use sunrise_mod_package::{Package, content::Content};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chain.smod");
+    let manifest = "id = \"chain\"\nname = \"Chain\"\nversion = \"1.0\"\napi = \"0.2\"\nside = \"both\"\ncapabilities = [\"registries\"]\n";
+    let files: &[(&str, &[u8])] = &[
+        (
+            "data/chain/sunrise/block/first.json",
+            br#"{"template":"minecraft:stone"}"#,
+        ),
+        (
+            "data/chain/sunrise/block/second.json",
+            br##"{"template":"minecraft:stone","keep_block_entity_from":"#chain:first"}"##,
+        ),
+        (
+            "data/chain/sunrise/block/third.json",
+            br##"{"template":"minecraft:stone","keep_block_entity_from":"#chain:second"}"##,
+        ),
+        (
+            "data/chain/tags/block/first.json",
+            br#"{"values":["chain:first"]}"#,
+        ),
+        (
+            "data/chain/tags/block/second.json",
+            br#"{"values":["chain:second"]}"#,
+        ),
+    ];
+    std::fs::write(&path, Package::write_files(manifest, files).unwrap()).unwrap();
+    let package = Package::read(&path).unwrap();
+    let mods = [sunrise_sim::mod_content::ContentMod {
+        id: "chain".into(),
+        content: Content::read(&path, &package.manifest).unwrap(),
+        jars: Vec::new(),
+    }];
+    let base = crate::prepared_test_root::prepared_root(&[]);
+    let root = sunrise_sim::mod_content::test_fixtures::resource_root_fixture(
+        &base,
+        dir.path(),
+        &mods,
+        dir.path(),
+    )
+    .unwrap();
+    sunrise_game_data::block_entity_types::install(
+        sunrise_game_data::block_entity_types::BlockEntityTypes::new(
+            ["chain:first", "chain:second", "chain:third"]
+                .map(|block| (block.into(), "chain:counter".into()))
+                .into(),
+            vec!["chain:counter".into()],
+            ["chain:counter".into()],
+        ),
+    )
+    .unwrap();
+    crate::game::server_side::native_entity_refs::tests::with_game_role_client(
+        root,
+        sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
+        |game| {
+            game.with_here(|game, lp| {
+                let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+                game.connect_local(lp, pipe, "Chained").unwrap();
+                let remote = game.client.remote.as_mut().unwrap();
+                remote.logged_in = true;
+                Arc::make_mut(&mut remote.builtin).registries.insert(
+                    "minecraft:block_entity_type".into(),
+                    sunrise_protocol::registry::Ids::from_names(vec!["chain:counter".into()]),
+                );
+                let chunk = sunrise_level::chunk::Chunk::empty(0, 0);
+                lp.common.lv.world.chunks.insert((0, 0), Arc::new(chunk));
+                test(game, lp);
+            });
+        },
+    );
+}
+
+/// The settled block holds the server's block entity, whatever the predicted block kept.
+#[test]
+#[ignore = "daily"]
+fn a_predicted_block_passes_on_only_the_block_entity_the_server_still_has() {
+    if run_fresh_cases(
+        "cut_layout::game::remote::block_entity_data_tests::prediction::a_predicted_block_passes_on_only_the_block_entity_the_server_still_has",
+        "SUNRISE_BE_DATA_CHAIN_CHILD",
+        &["chain"],
+    ) {
+        return;
+    }
+    with_chained_counters(|game, lp| {
+        use sunrise_protocol::packets::play::{BlockChangedAck, BlockUpdate, Clientbound};
+        let [first, second, third, dirt] = [
+            "chain:first",
+            "chain:second",
+            "chain:third",
+            "minecraft:dirt",
+        ]
+        .map(|name| game.pack.assets.registry.default_state(name).unwrap());
+        let update = |state: sunrise_world::registry::BlockStateId| {
+            Clientbound::BlockUpdate(BlockUpdate {
+                pos: [1, 64, 1],
+                state: state.0 as i32,
+            })
+        };
+        let behaviours = game.common.res.behaviours();
+        assert!(behaviours.keeps_block_entity(first, second));
+        assert!(behaviours.keeps_block_entity(second, third));
+        assert!(!behaviours.keeps_block_entity(first, third));
+        assert!(!behaviours.keeps_block_entity(second, first));
+
+        for (sequence, (case, predicted, changes, sent, count)) in (1..).zip([
+            ("another block", &[second][..], &[third][..], None, None),
+            ("its data", &[second], &[third], Some(9), Some(9)),
+            ("there and back", &[second], &[dirt, second], None, None),
+            ("on to the same", &[second, third], &[third], None, None),
+            ("accepted", &[second], &[second], None, Some(3)),
+            ("one further", &[second], &[second, third], None, Some(3)),
+            ("refused", &[second], &[], None, Some(3)),
+            ("refused twice", &[second, third], &[], None, Some(3)),
+            ("refused, sent", &[second, third], &[], Some(9), Some(9)),
+        ]) {
+            let data = |count| Tag::Compound(count_data(count));
+            let packet = mod_api::BlockEntityDataSource::UpdatePacket;
+            game.handle_packet(lp, update(first)).unwrap();
+            game.remote_block_entity_data(lp, [1, 64, 1], 0, packet, &data(3));
+            game.with_use_prediction(lp, sequence, [0, 64, 0], |game, lp| {
+                for &state in predicted {
+                    let flags = mod_api::BlockUpdateFlags::NEIGHBORS;
+                    assert!(game.predict_set_block(lp, [1, 64, 1], state, flags));
+                }
+            });
+            for &change in changes {
+                game.handle_packet(lp, update(change)).unwrap();
+            }
+            if let Some(count) = sent {
+                game.remote_block_entity_data(lp, [1, 64, 1], 0, packet, &data(count));
+            }
+            game.handle_packet(
+                lp,
+                Clientbound::BlockChangedAck(BlockChangedAck { sequence }),
+            )
+            .unwrap();
+            let settled = changes.last().copied().unwrap_or(first);
+            assert_eq!(lp.common.lv.world.block(1, 64, 1), settled, "{case}");
+            let count = count.map(Tag::Int);
+            assert_eq!(mod_nbt!(lp).get_str("count"), count.as_ref(), "{case}");
+            // Another block, so the next case starts with a new block entity.
+            game.handle_packet(lp, update(dirt)).unwrap();
+        }
+
+        // The predicted block's own, over a block with none, does not outlast it.
+        let sequence = 10;
+        game.with_use_prediction(lp, sequence, [0, 64, 0], |game, lp| {
+            let flags = mod_api::BlockUpdateFlags::NEIGHBORS;
+            assert!(game.predict_set_block(lp, [1, 64, 1], second, flags));
+            assert!(game.predict_set_block_entity_data(lp, [1, 64, 1], &count_data(5)));
+        });
+        game.handle_packet(lp, update(third)).unwrap();
+        let ack = Clientbound::BlockChangedAck(BlockChangedAck { sequence });
+        game.handle_packet(lp, ack).unwrap();
+        assert_eq!(lp.common.lv.world.block(1, 64, 1), third);
+        assert_eq!(mod_nbt!(lp).get_str("count"), None);
+    });
+}

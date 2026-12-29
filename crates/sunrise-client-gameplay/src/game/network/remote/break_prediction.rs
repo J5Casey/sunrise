@@ -11,6 +11,8 @@ pub(in crate::game) struct Prediction {
     pub(in crate::game) sequence: i32,
     pub(in crate::game) state: BlockStateId,
     pub(in crate::game) player_pos: [f64; 3],
+    /// The generation of the server's block entity, under the predicted block or in `removed_entity`.
+    pub(in crate::game) entity: Option<u64>,
     pub(in crate::game) removed_entity: Option<Box<RemovedEntity>>,
     pub(in crate::game) group: Option<ReceivedGroup>,
     /// Each pending use's latest write here, by sequence; the highest shows.
@@ -22,7 +24,17 @@ pub(in crate::game) struct Prediction {
 /// A predicted write displaced this entity. The server need not resend its payload
 /// or its synced attachments when a denial puts the same block back.
 pub(in crate::game) struct RemovedEntity {
-    pub(in crate::game) state: BlockStateId,
     pub(in crate::game) entity: BlockEntity,
     pub(in crate::game) attachments: Option<ResidentAttachments>,
+}
+
+/// What a client block write does to the block entity there.
+pub(in crate::game) enum EntityWrite {
+    /// As `LevelChunk.setBlockState` decides from the blocks before and after.
+    Sync,
+    /// The one there is the server's for the new block.
+    Hold,
+    /// The one there is not the server's: the new block gets its own.
+    Renew,
+    Restore(Box<RemovedEntity>),
 }

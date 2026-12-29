@@ -48,11 +48,23 @@ impl crate::game::ClientGame<'_> {
         let Tag::Compound(fields) = tag else {
             return;
         };
-        let live = self.load_live_entity_data(lp, pos, name, source, fields);
+        let live = self.shows_server_entity(lp, pos)
+            && self.load_live_entity_data(lp, pos, name, source, fields);
         let kept = self.load_retained_entity_data(pos, name, source, fields);
         if !live && !kept {
             self.keep_entity_data_for_ack(pos, kind, source, tag);
         }
+    }
+    /// Whether the block entity on screen at `pos` is the server's, or its block's own.
+    fn shows_server_entity(&self, lp: &crate::game::ClientTurn, pos: [i32; 3]) -> bool {
+        let Some(p) = (self.client.remote.as_ref()).and_then(|r| r.predictions.get(&pos)) else {
+            return true;
+        };
+        let world = &lp.common.lv.world;
+        let live = world.block_entities.generation(&(pos[0], pos[1], pos[2]));
+        let behaviours = self.common.res.behaviours();
+        live == p.entity
+            || behaviours.block(world.block(pos[0], pos[1], pos[2])) == behaviours.block(p.state)
     }
     /// Loads `fields` into the block entity at `pos` and says whether one of the packet's type is there.
     fn load_live_entity_data(
@@ -144,18 +156,18 @@ impl crate::game::ClientGame<'_> {
         source: BlockEntityDataSource,
         fields: &sunrise_core::nbt::Compound,
     ) -> bool {
-        let Some(kept) = self
+        let Some((kept, state)) = self
             .client
             .remote
             .as_mut()
             .and_then(|r| r.predictions.get_mut(&pos))
-            .and_then(|p| p.removed_entity.as_mut())
-            .filter(|kept| kept.entity.id() == name)
+            .and_then(|p| Some((p.removed_entity.as_mut()?, p.state)))
+            .filter(|(kept, _)| kept.entity.id() == name)
         else {
             return false;
         };
         if let BlockEntity::Mod(m) = &mut kept.entity {
-            let block = &self.common.res.facts().get(kept.state).name;
+            let block = &self.common.res.facts().get(state).name;
             if sunrise_game_data::block_entity_types::valid(block, name) == Some(true) {
                 m.merge_update_tag(fields);
             }
@@ -271,6 +283,7 @@ impl crate::game::ClientGame<'_> {
         {
             return;
         }
+        let generation = lp.common.lv.world.block_entities.generation(&pos);
         // A mod block's is the mod's own, as on the server.
         let removed = match self.new_block_entity_for_state(lp, state) {
             Some(mut entity) => {
@@ -294,8 +307,8 @@ impl crate::game::ClientGame<'_> {
             }
             None => lp.common.lv.world.block_entities.remove(&pos),
         };
-        if let Some(previous) = previous {
-            self.retire_client_block_entity([pos.0, pos.1, pos.2], previous, removed);
+        if previous.is_some() {
+            self.retire_client_block_entity([pos.0, pos.1, pos.2], generation.zip(removed));
         }
     }
 }
