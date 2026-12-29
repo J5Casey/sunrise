@@ -132,6 +132,18 @@ fn stale_data(home: &Path, saves: &Path) -> ModsState {
         r#"{"criteria":{"held":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":"demo:old_ruby"}]}}}}"#,
     );
     write(
+        "datapacks/stale/data/stale/enchantment/keen.json",
+        r#"{"description":"Keen","max_level":1,"weight":1,"anvil_cost":1,"min_cost":{"base":1,"per_level_above_first":0},"max_cost":{"base":2,"per_level_above_first":0},"slots":["mainhand"],"supported_items":"demo:old_ruby","primary_items":["demo:old_ruby"]}"#,
+    );
+    write(
+        "datapacks/stale/data/stale/dialog/gift.json",
+        r#"{"type":"minecraft:notice","title":"Gift","body":{"type":"minecraft:item","item":"demo:old_ruby"}}"#,
+    );
+    write(
+        "datapacks/stale/data/stale/loot_table/known.json",
+        r#"{"neoforge:conditions":[{"type":"neoforge:registered","value":"demo:old_ruby"}],"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"demo:old_gem"}]}]}"#,
+    );
+    write(
         "data/stale/sunrise/creative_tab/retired.json",
         r#"{"title":"Retired","icon":"demo:old_crate","items":["demo:old_crate","demo:old_ruby","demo:old_gem"]}"#,
     );
@@ -237,6 +249,10 @@ fn check_old_ids(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
         "execute if data block 8 101 8 {id:\"demo:crate\",Amount:4}",
         "fill 1 102 1 2 102 1 demo:old_barrel[facing=south]",
         "execute if block 2 102 1 minecraft:barrel[facing=south]",
+        "data merge block 2 102 1 {Items:[{Slot:0b,id:\"demo:old_gem\",count:1}]}",
+        "execute if data block 2 102 1 {Items:[{Slot:0b,id:\"minecraft:diamond\"}]}",
+        "data merge block 2 102 1 {components:{\"minecraft:bundle_contents\":[{id:\"demo:old_gem\",count:1}]}}",
+        "execute if data block 2 102 1 {components:{\"minecraft:bundle_contents\":[{id:\"minecraft:diamond\"}]}}",
         "clone 8 101 8 8 101 8 8 103 8 filtered demo:old_crate",
         "execute if block 8 103 8 demo:crate[facing=west]",
         "item replace block 9 100 8 container.0 with demo:old_ruby[custom_data={a:1}] 4",
@@ -246,6 +262,27 @@ fn check_old_ids(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
         "execute if items block 11 100 8 container.0 #stale:gems",
         "loot replace block 9 100 8 container.1 loot stale:gift",
         "execute if data block 9 100 8 {Items:[{Slot:1b,id:\"demo:ruby\",count:1}]}",
+        "loot replace block 9 100 8 container.2 loot stale:known",
+        "execute if data block 9 100 8 {Items:[{Slot:2b,id:\"minecraft:diamond\"}]}",
+        "item replace block 9 100 8 container.3 with demo:crate[block_entity_data={id:\"demo:old_crate\",Amount:3}]",
+        "execute if items block 9 100 8 container.3 demo:crate[block_entity_data={id:\"demo:old_crate\",Amount:3}]",
+        "execute if items block 9 100 8 container.3 demo:crate[block_entity_data={id:\"demo:crate\",Amount:3}]",
+        "summon zombie 8.5 110 8.5 {NoAI:1b,NoGravity:1b,Tags:[\"holder\"]}",
+        "item replace entity @e[tag=holder] weapon.mainhand with demo:ruby",
+        "enchant @e[tag=holder] stale:keen",
+        "data merge entity @e[tag=holder,limit=1] {equipment:{offhand:{id:\"demo:old_gem\",count:1}}}",
+        "execute if items entity @e[tag=holder] weapon.offhand minecraft:diamond",
+        "kill @e[tag=holder]",
+        "summon snowball 8.5 110 8.5 {Item:{id:\"demo:old_ruby\",count:1},NoGravity:1b,Tags:[\"thrown\"]}",
+        "execute if entity @e[tag=thrown,nbt={Item:{id:\"demo:ruby\"}}]",
+        "data merge entity @e[tag=thrown,limit=1] {Item:{id:\"demo:old_gem\",count:1}}",
+        "execute if entity @e[tag=thrown,nbt={Item:{id:\"minecraft:diamond\"}}]",
+        "kill @e[tag=thrown]",
+        "setblock 12 101 8 decorated_pot{sherds:{front:{id:\"demo:old_ruby\"}},item:{id:\"demo:old_ruby\",count:2}}",
+        "execute if data block 12 101 8 {item:{id:\"demo:ruby\",count:2}}",
+        "data merge block 12 101 8 {components:{\"minecraft:bundle_contents\":[{id:\"demo:old_gem\",count:1}]}}",
+        "execute if data block 12 101 8 {components:{\"minecraft:bundle_contents\":[{id:\"minecraft:diamond\"}]}}",
+        "setblock 12 101 8 air",
     ] {
         run(game, lp, command);
     }

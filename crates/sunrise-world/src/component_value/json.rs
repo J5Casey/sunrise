@@ -250,7 +250,7 @@ pub fn optional_item_stack_from_json_with(
         Some(value) => decode_json_int(value)
             .map_err(|error| JsonError::field("count", error))
             .and_then(|count| {
-                source::validate_template_count(&id, count)
+                source::validate_template_count(id, count)
                     .map_err(|error| JsonError::field("count", error))?;
                 Ok(count)
             })?,

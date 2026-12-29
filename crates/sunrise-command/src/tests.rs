@@ -2885,3 +2885,35 @@ fn a_registry_alias_parses_as_its_entry_and_is_never_suggested() {
         assert_eq!(suggestions(command), Vec::<String>::new(), "{command}");
     }
 }
+
+#[test]
+fn a_block_entity_data_component_may_name_an_aliased_type() {
+    use sunrise_core::registry_aliases::{AliasRegistry, scope};
+    let mut reg = reg();
+    let component = "minecraft:block_entity_data".to_owned();
+    reg.persistent_components.push(component.clone());
+    let types = reg
+        .by_registry
+        .entry("minecraft:data_component_type".into());
+    types.or_default().ids.push(component);
+    let parses = |input: &str| {
+        item::parse_stack(&mut Reader::new(input), &reg).is_ok()
+            && item::parse_predicate(&mut Reader::new(input), &reg).is_ok()
+    };
+    let bare = "minecraft:stone[block_entity_data={id:\"old_chest\",Amount:3}]";
+    let named = "minecraft:stone[block_entity_data={id:\"demo:old_crate\",Amount:3}]";
+    assert!(!parses(bare) && !parses(named));
+    let _aliases = scope(&[
+        (
+            AliasRegistry::BlockEntityType,
+            "minecraft:old_chest",
+            "minecraft:chest",
+        ),
+        (
+            AliasRegistry::BlockEntityType,
+            "demo:old_crate",
+            "minecraft:barrel",
+        ),
+    ]);
+    assert!(parses(bare) && parses(named));
+}

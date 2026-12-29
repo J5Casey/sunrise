@@ -18,7 +18,7 @@ use sunrise_core::{
     identifier::Identifier,
     json_nbt,
     nbt::Tag,
-    registry_aliases::{AliasRegistry, target},
+    registry_aliases::{AliasRegistry, read},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,8 +45,7 @@ fn id(name: &str) -> Option<String> {
 
 /// The ID of a registry entry, with a registry alias resolved to its entry.
 fn entry_id(registry: AliasRegistry, name: &str) -> Option<String> {
-    let id = id(name)?;
-    Some(target(registry, &id).map_or(id, str::to_owned))
+    Some(read(registry, name).ok()?.to_string())
 }
 
 fn integer(value: &Value) -> Option<i32> {

@@ -11,7 +11,7 @@ use super::packrat::{Grammar, Reason, State, Sugg, Term, Value, alt, ch, opt, se
 use super::{CmdResult, CommandError, Reader, SuggestionsBuilder};
 use std::rc::Rc;
 use sunrise_core::nbt::{Compound, Tag};
-use sunrise_core::registry_aliases::{AliasRegistry, resolve};
+use sunrise_core::registry_aliases::{AliasRegistry, read, resolve};
 use sunrise_items::item_data::component_values;
 use sunrise_items::properties::swing_animation::SwingAnimation;
 use sunrise_world::datafix::dynamic::as_number;
@@ -494,13 +494,10 @@ pub fn decode_component(id: &str, t: &Tag, reg: &Registries) -> Result<(), Strin
             Tag::Compound(c) => match c.get_str("id") {
                 None => Err(format!("Expected 'id' field in {}", snbt(t))),
                 Some(Tag::String(id)) => {
-                    let id = id.to_string_lossy();
-                    let id = if id.contains(':') {
-                        id
-                    } else {
-                        format!("minecraft:{id}")
-                    };
-                    if sunrise_game_data::block_entity_nbt::is_known_type(&id) {
+                    let raw = id.to_string_lossy();
+                    let id = read(AliasRegistry::BlockEntityType, &raw)
+                        .map_err(|error| format!("Not a valid resource location: {raw} {error}"))?;
+                    if sunrise_game_data::block_entity_nbt::is_known_type(id.as_str()) {
                         Ok(())
                     } else {
                         Err(format!(

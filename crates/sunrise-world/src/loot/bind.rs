@@ -26,7 +26,7 @@ use sunrise_core::fast_hash::FxHashMap;
 use sunrise_core::identifier::Identifier;
 use sunrise_core::json_nbt::{json_to_compound, json_to_tag};
 use sunrise_core::nbt::{Compound, Tag, parse_snbt, snbt_whitespace, validate_component_value};
-use sunrise_core::registry_aliases::{AliasRegistry, target};
+use sunrise_core::registry_aliases::{AliasRegistry, read};
 
 pub type Obj = serde_json::Map<String, Value>;
 
@@ -1259,16 +1259,19 @@ pub(super) fn entry_identifier(
     text: &str,
     p: &str,
 ) -> Result<Identifier, BindError> {
-    let id = identifier(text, p)?;
-    let aliases = match registry {
-        Some(RowRegistry::BLOCK) => AliasRegistry::Block,
-        Some(RowRegistry::ITEM) => AliasRegistry::Item,
-        _ => return Ok(id),
+    let read = match registry {
+        Some(RowRegistry::BLOCK) => read(AliasRegistry::Block, text),
+        Some(RowRegistry::ITEM) => read(AliasRegistry::Item, text),
+        _ => Identifier::parse(text),
     };
-    match target(aliases, id.as_str()) {
-        Some(entry) => identifier(entry, p),
-        None => Ok(id),
-    }
+    read.map_err(|_| {
+        fail(
+            p,
+            BindErrorKind::InvalidIdentifier {
+                text: text.to_owned(),
+            },
+        )
+    })
 }
 
 pub(super) fn number(v: &Value, p: &str) -> Result<Number, BindError> {

@@ -7,6 +7,7 @@ pub(in crate::game::server_side) use crate::game::commands::data::summon_type_na
 use sunrise_core::nbt::{Compound, JavaString, Tag};
 #[allow(unused_imports)]
 use sunrise_game_data::text::Text;
+use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 use sunrise_gameplay_common::game::native_entity_base::owned;
 use sunrise_gameplay_common::game::potions_common::area_effect_cloud_to_nbt;
 use sunrise_items::item_data::encoder_cache::encoding_live;
@@ -26,6 +27,7 @@ use sunrise_sim::{
         synced::types::SlotComponent,
     },
 };
+use sunrise_world::datafix::{aliases::rename_as, schema::Ty};
 
 #[path = "data_resting_server.rs"]
 mod resting;
@@ -189,6 +191,7 @@ impl crate::game::ServerGame<'_> {
         // `Game::load_mob` would run the finalize it asks for on the next load.
         strip_finalize_tree(&mut tag);
         let kind = self.target_type(lp, t);
+        rename_as(Ty::EntityTree, &kind, &mut tag);
         // What the write left alone is not read anew from here, though a mod it names be away.
         let old = self
             .names_an_absent_mod(&tag)
@@ -1749,6 +1752,7 @@ impl crate::game::ServerGame<'_> {
         at: Option<[i32; 3]>,
     ) {
         use sunrise_command::block_fields::{report, settle};
+        rename_as(Ty::BlockEntity, kind, tag);
         let errors = settle(kind, tag, &self.common.ui.registries);
         if !errors.is_empty() {
             log::warn!(

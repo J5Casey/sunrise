@@ -3,6 +3,7 @@
 //! An alias is not a registry entry: nothing lists it, saves it or sends it. A lookup that misses the registry
 //! asks here for the entry its ID now names.
 use crate::fast_hash::FxHashMap;
+use crate::identifier::{Identifier, IdentifierError};
 use std::sync::OnceLock;
 
 /// A registry whose IDs can be aliased.
@@ -157,6 +158,15 @@ pub fn target(registry: AliasRegistry, id: &str) -> Option<&'static str> {
 /// `id`, or the registered entry it now names.
 pub fn resolve(registry: AliasRegistry, id: &str) -> &str {
     target(registry, id).unwrap_or(id)
+}
+
+/// Read an ID of `registry` from a pack, a command or a save: fully qualified, and the registered entry it now names.
+pub fn read(registry: AliasRegistry, text: &str) -> Result<Identifier, IdentifierError> {
+    let id = Identifier::parse(text)?;
+    match target(registry, id.as_str()) {
+        Some(entry) => Identifier::parse(entry),
+        None => Ok(id),
+    }
 }
 
 /// Whether the retired `id` names `entry` in the registry called `registry`; false for a registry without aliases.
@@ -316,6 +326,20 @@ mod tests {
         });
         drop(scope);
         assert!(!any());
+    }
+
+    #[test]
+    fn a_read_id_is_qualified_and_names_its_entry() {
+        let _aliases = scope(&[(Item, "minecraft:old", "demo:machine")]);
+        for (registry, text, id) in [
+            (Item, "old", "demo:machine"),
+            (Item, "minecraft:old", "demo:machine"),
+            (Item, "stick", "minecraft:stick"),
+            (Block, "old", "minecraft:old"),
+        ] {
+            assert_eq!(read(registry, text).unwrap().as_str(), id);
+        }
+        assert!(read(Item, "Not An Id").is_err());
     }
 
     #[test]

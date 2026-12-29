@@ -17,7 +17,8 @@ use sunrise_items::{
     items::{Instrument, Items, Song},
 };
 use sunrise_world::{
-    environment_timeline::Timeline, item_defaults::ItemDefaults, loot::PackOverlay,
+    datafix::aliases::rename_definition, environment_timeline::Timeline,
+    item_defaults::ItemDefaults, loot::PackOverlay,
 };
 
 /// One data-driven registry kind: `RegistryDataLoader.WORLD_REGISTRIES`'s entry for a
@@ -415,13 +416,14 @@ impl PackRegistryDefinitions {
                     // Reserve the winner even if it fails admission or its condition is false.
                     let definition = entries.entry(key).or_insert(None);
                     let file = format!("data/{}/{kind}/{}.json", id.namespace(), id.path());
-                    let value: Value = serde_json::from_slice(PackOverlay::top(files))
+                    let mut value: Value = serde_json::from_slice(PackOverlay::top(files))
                         .map_err(|error| format!("{file}: {error}"))?;
                     if overlay
                         .conditions
                         .allows_file_isolated(&value, &file)
                         .map_err(|error| format!("{file}: {error}"))?
                     {
+                        rename_definition(&mut value);
                         *definition = Some((
                             (table.decode)(&mut decoder, &id.to_string(), value)
                                 .map_err(|error| format!("{file}: {error}"))?,
@@ -450,7 +452,8 @@ impl PackRegistryDefinitions {
                 let had_candidates = !entries.is_empty() || !prepared.is_empty();
                 // The pack winner (even if refused or skipped) hides resources below it.
                 prepared.retain(|(key, _, _)| !entries.contains_key(key));
-                for (key, value, from_pack) in prepared {
+                for (key, mut value, from_pack) in prepared {
+                    rename_definition(&mut value);
                     if !overlay
                         .conditions
                         .allows_parts(&value, kind, &key.0, &key.1)
@@ -3229,6 +3232,62 @@ mod tests {
         );
         let (_, refused) = stage(&files, |sound| !sound.ends_with(".push"));
         assert!(refused.unwrap_err().contains("push_sound: unknown holder"));
+    }
+
+    #[test]
+    fn synced_definitions_name_the_entry_of_a_registry_alias() {
+        use sunrise_core::registry_aliases::{AliasRegistry, scope};
+        let _aliases = scope(&[
+            (AliasRegistry::Item, "demo:old_ruby", "demo:ruby"),
+            (AliasRegistry::Block, "demo:old_ore", "demo:ore"),
+        ]);
+        let enchantment = json!({
+            "description": "Keen", "max_level": 1, "weight": 1, "anvil_cost": 1,
+            "min_cost": {"base": 1, "per_level_above_first": 0},
+            "max_cost": {"base": 2, "per_level_above_first": 0},
+            "slots": ["mainhand"], "supported_items": "demo:old_ruby",
+            "primary_items": ["demo:old_ruby", "minecraft:stick"]
+        });
+        let mut listed = archetype_file("");
+        listed["items"] = json!(["demo:old_ruby"]);
+        let transformer = json!([{
+            "block_state_provider": {"type": "minecraft:rule_based", "rules": [{
+                "if_true": {"type": "minecraft:matching_blocks", "blocks": "demo:old_ore"},
+                "then": {"id": "demo:old_ore"}
+            }]},
+            "sound": {"sound_id": "test:hammer"}, "drop_strategy": "clicked_face"
+        }]);
+        let files = [
+            pack("enchantment/test:keen", enchantment),
+            pack(
+                "sulfur_cube_archetype/test:one",
+                archetype_file("demo:old_ruby"),
+            ),
+            pack("sulfur_cube_archetype/test:two", listed),
+            pack("block_transformer/test:hammer", transformer),
+        ];
+        let (staged, result) = stage(&files, |_| true);
+        result.unwrap();
+        let built = crate::mobs::sulfur_cube::build(
+            &staged.validated("minecraft:sulfur_cube_archetype"),
+            &Default::default(),
+        );
+        assert_eq!(built.len(), 2);
+        assert!(built.iter().all(|cube| cube.items.contains("demo:ruby")));
+        for (registry, count, entry) in [
+            ("minecraft:enchantment", 1, "demo:ruby"),
+            ("minecraft:sulfur_cube_archetype", 2, "demo:ruby"),
+            ("minecraft:block_transformer", 1, "demo:ore"),
+        ] {
+            let mut wire = Vec::new();
+            staged.append_encoded(registry, &mut wire);
+            assert_eq!(wire.len(), count);
+            for (_, tag, _) in wire {
+                let sent = sunrise_world::snbt_text::to_snbt(&tag);
+                assert!(sent.contains(entry), "{sent}");
+                assert!(!sent.contains("demo:old"), "{sent}");
+            }
+        }
     }
 
     #[test]

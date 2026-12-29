@@ -2,19 +2,41 @@
 //!
 //! Everything that decodes saved or typed-in data calls this first, so no alias passes that boundary and the next save
 //! writes the registered IDs.
-use super::dynamic::{as_str, string};
+use super::dynamic::{as_str, namespaced, string};
 use super::schema::{Key, Ty, key, walk_from_parents};
+use serde_json::Value;
 use std::borrow::Cow;
 use sunrise_core::nbt::{Compound, Tag};
 use sunrise_core::registry_aliases::{AliasRegistry, any, any_in, target};
 
 const SCHEMA: Key = key(super::CURRENT as u32, 9);
 
+/// The entities whose `Item` is a stack that the schema leaves untyped.
+const THROWN_ITEMS: [&str; 7] = [
+    "minecraft:egg",
+    "minecraft:ender_pearl",
+    "minecraft:experience_bottle",
+    "minecraft:eye_of_ender",
+    "minecraft:fireball",
+    "minecraft:small_fireball",
+    "minecraft:snowball",
+];
+
 /// Rename every aliased ID under `data`, a value of type `root` in the current format.
 pub fn rename(root: Ty, data: &mut Tag) {
     let mut each = |ty, rename: &mut dyn FnMut(&mut Tag)| {
         walk_from_parents(root, data, SCHEMA, ty, rename).expect("a rename cannot fail");
     };
+    if any() {
+        each(Ty::Entity, &mut |entity| {
+            let id = as_str(entity.get("id")).unwrap_or_default();
+            if THROWN_ITEMS.contains(&namespaced(&id).as_str())
+                && let Some(item) = entity.get_mut("Item")
+            {
+                rename(Ty::ItemStack, item);
+            }
+        });
+    }
     if any_in(AliasRegistry::BlockEntityType) {
         each(Ty::BlockEntity, &mut |entity| {
             if let Some(id) = entity.get_mut("id") {
@@ -55,16 +77,125 @@ pub fn rename(root: Ty, data: &mut Tag) {
     }
 }
 
+/// Rename every aliased ID in the data of an entity or block entity of type `kind`, whatever `id` it has.
+pub fn rename_as(root: Ty, kind: &str, data: &mut Tag) {
+    let Tag::Compound(fields) = data else { return };
+    if !any() {
+        return;
+    }
+    let mut written = fields.insert("id".into(), string(kind));
+    if let (Ty::BlockEntity, Some(id)) = (root, &mut written) {
+        rename_id(AliasRegistry::BlockEntityType, id);
+    }
+    rename(root, data);
+    if let Tag::Compound(fields) = data {
+        match written {
+            Some(id) => fields.insert("id".into(), id),
+            None => fields.remove_str("id"),
+        };
+    }
+}
+
 /// The components of an item stack, with every aliased ID renamed.
 pub fn renamed_components(components: &Compound) -> Cow<'_, Compound> {
+    renamed_compound(Ty::DataComponents, components)
+}
+
+/// `compound`, a value of type `root`, with every aliased ID renamed.
+pub fn renamed_compound(root: Ty, compound: &Compound) -> Cow<'_, Compound> {
     if !any() {
-        return Cow::Borrowed(components);
+        return Cow::Borrowed(compound);
     }
-    let mut renamed = Tag::Compound(components.clone());
-    rename(Ty::DataComponents, &mut renamed);
+    let mut renamed = Tag::Compound(compound.clone());
+    rename(root, &mut renamed);
     match renamed {
         Tag::Compound(renamed) => Cow::Owned(renamed),
         _ => unreachable!("renaming keeps a compound"),
+    }
+}
+
+/// The value of the component `id`, with every aliased ID renamed.
+pub fn renamed_component<'a>(id: &str, value: &'a Tag) -> Cow<'a, Tag> {
+    if !any() {
+        return Cow::Borrowed(value);
+    }
+    let mut components = Tag::compound([(id, value.clone())]);
+    rename(Ty::DataComponents, &mut components);
+    let renamed = components.get(id).cloned();
+    Cow::Owned(renamed.expect("renaming keeps every component"))
+}
+
+/// Rename every aliased ID in the JSON of a data-driven registry entry: item and block holder sets, and block states.
+pub fn rename_definition(definition: &mut Value) {
+    fn ids(registry: AliasRegistry, value: &mut Value) {
+        match value {
+            Value::String(id) => {
+                if let Some(to) = target(registry, id) {
+                    *id = to.to_owned();
+                }
+            }
+            Value::Array(members) => members.iter_mut().for_each(|member| ids(registry, member)),
+            Value::Object(set) => {
+                for (field, value) in set {
+                    match field.as_str() {
+                        "value" | "values" | "base" | "subtract" => ids(registry, value),
+                        _ => walk(field, value),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    /// A block state object; a string is one only where the field can't name a state provider.
+    fn states(value: &mut Value, provider: bool) {
+        match value {
+            Value::String(_) if !provider => ids(AliasRegistry::Block, value),
+            Value::Array(states_in) => states_in
+                .iter_mut()
+                .for_each(|state| states(state, provider)),
+            Value::Object(state) => {
+                if !state.contains_key("type")
+                    && let Some(id) = state.get_mut("id")
+                {
+                    ids(AliasRegistry::Block, id);
+                }
+                fields(state);
+            }
+            _ => {}
+        }
+    }
+    fn walk(field: &str, value: &mut Value) {
+        match field {
+            "items" | "supported_items" | "primary_items" => ids(AliasRegistry::Item, value),
+            "blocks" | "immune_blocks" => ids(AliasRegistry::Block, value),
+            "states" | "default_state" | "low_states" | "high_states" | "data" => {
+                states(value, false);
+            }
+            "block_state" | "block_state_provider" | "source" | "then" | "fallback" => {
+                states(value, true);
+            }
+            "minecraft:custom_data" => {}
+            _ => match value {
+                Value::Object(object) => fields(object),
+                Value::Array(values) => values.iter_mut().for_each(|value| walk("", value)),
+                _ => {}
+            },
+        }
+    }
+    fn fields(object: &mut serde_json::Map<String, Value>) {
+        let simple = object
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.trim_start_matches("minecraft:") == "simple");
+        for (field, value) in object {
+            match field.as_str() {
+                "state" => states(value, !simple),
+                field => walk(field, value),
+            }
+        }
+    }
+    if any() {
+        walk("", definition);
     }
 }
 
@@ -193,6 +324,55 @@ mod tests {
                 r#"{id:"demo:machine",inv:{Stacks:[{Slot:0b,id:"minecraft:stick",count:4}]},Items:"text"}"#
             )
         );
+    }
+
+    #[test]
+    fn thrown_entities_rename_the_stack_they_show() {
+        let _aliases = aliased();
+        let ridden = |id: &str, item: &str| {
+            tag(&format!(
+                r#"{{id:"minecraft:pig",Passengers:[{{id:"{id}",Item:{{id:"{item}",count:1}}}}]}}"#
+            ))
+        };
+        for id in THROWN_ITEMS.into_iter().chain(["snowball"]) {
+            let mut tree = ridden(id, "demo:old_stick");
+            rename(Ty::EntityTree, &mut tree);
+            assert_eq!(tree, ridden(id, "minecraft:stick"));
+        }
+        let mut data = tag(r#"{Item:{id:"demo:old_stick",count:1}}"#);
+        rename_as(Ty::EntityTree, "minecraft:snowball", &mut data);
+        assert_eq!(data, tag(r#"{Item:{id:"minecraft:stick",count:1}}"#));
+        let mut data = tag(r#"{id:"demo:old_chest",RecordItem:{id:"demo:old_stick"}}"#);
+        rename_as(Ty::BlockEntity, "minecraft:jukebox", &mut data);
+        let renamed = r#"{id:"minecraft:chest",RecordItem:{id:"minecraft:stick"}}"#;
+        assert_eq!(data, tag(renamed));
+    }
+
+    #[test]
+    fn registry_definitions_rename_holder_sets_and_block_states_only() {
+        use serde_json::json;
+        let _aliases = aliased();
+        let definition = |stone: &str, stick: &str| {
+            json!({
+                "supported_items": stick,
+                "primary_items": {"type": "neoforge:or", "values": [stick, "#demo:tag"]},
+                "attribute_modifiers": [{"id": "demo:old_stone"}],
+                "effects": {"minecraft:hit_block": [{
+                    "requirements": {"predicate": {"items": [stick], "components": {
+                        "minecraft:custom_data": {"items": "demo:old_stick"}}}},
+                    "effect": {"block_state": {"id": stone}, "immune_blocks": stone}}]},
+                "block_state_provider": {"type": "minecraft:rule_based", "rules": [
+                    {"if_true": {"type": "minecraft:matching_blocks", "blocks": [stone]},
+                     "then": {"type": "minecraft:copy_properties", "source": {"id": stone}}},
+                    {"then": "demo:old_stone"},
+                    {"then": {"type": "minecraft:rotated", "state": "demo:old_stone"}},
+                    {"then": {"type": "minecraft:simple", "state": stone}},
+                    {"then": {"type": "minecraft:weighted", "entries": [{"data": stone, "weight": 1}]}}]}
+            })
+        };
+        let mut value = definition("demo:old_stone", "demo:old_stick");
+        rename_definition(&mut value);
+        assert_eq!(value, definition("minecraft:stone", "minecraft:stick"));
     }
 
     #[test]
