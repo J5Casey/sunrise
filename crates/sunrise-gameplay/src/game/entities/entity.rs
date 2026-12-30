@@ -1200,11 +1200,16 @@ impl sunrise_sim::block_contact::StepCollector for AwaitingBlocks {
     fn advance_step(&mut self, _step: i32) {}
 }
 
+/// Which blocks an [`AwaitingInside`] walk collects.
+type SoughtBlocks =
+    fn(&sunrise_world::level::Behaviours, sunrise_world::registry::BlockStateId) -> bool;
+
 /// The view of the shared inside walk that only collects [`AwaitingBlocks`].
 struct AwaitingInside<'a, 'g, B> {
     game: &'a crate::game::ServerGame<'g>,
     lp: &'a crate::game::server_side::ServerTurn,
     bounds_at: B,
+    sought: SoughtBlocks,
 }
 
 impl<B: Fn(Vec3) -> Aabb> sunrise_sim::block_contact::InsideWalk for AwaitingInside<'_, '_, B> {
@@ -1223,7 +1228,7 @@ impl<B: Fn(Vec3) -> Aabb> sunrise_sim::block_contact::InsideWalk for AwaitingIns
     }
     /// Every other block is passed over like air: it neither answers nor changes the step count.
     fn is_air(&self, state: sunrise_world::registry::BlockStateId) -> bool {
-        !self.game.common.res.behaviours().awaits_entities(state)
+        !(self.sought)(self.game.common.res.behaviours(), state)
     }
     /// `TripWireBlock` gives its outline; plates, buttons and detector rails keep the whole block.
     fn inside_shape(
@@ -1388,6 +1393,26 @@ impl crate::game::ServerGame<'_> {
         moves: &[sunrise_sim::entities::Movement],
         bounds_at: impl Fn(Vec3) -> Aabb,
     ) -> Vec<BlockPos> {
+        self.sought_blocks_along(lp, moves, bounds_at, |b, state| b.awaits_entities(state))
+    }
+
+    /// The flat big dripleaves that `moves` pass through, in the walk's order.
+    pub(in crate::game) fn flat_dripleaves_along(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        moves: &[sunrise_sim::entities::Movement],
+        bounds_at: impl Fn(Vec3) -> Aabb,
+    ) -> Vec<BlockPos> {
+        self.sought_blocks_along(lp, moves, bounds_at, |b, state| b.is_flat_dripleaf(state))
+    }
+
+    fn sought_blocks_along(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        moves: &[sunrise_sim::entities::Movement],
+        bounds_at: impl Fn(Vec3) -> Aabb,
+        sought: SoughtBlocks,
+    ) -> Vec<BlockPos> {
         let behaviours = self.common.res.behaviours();
         let world = &lp.common.lv.world;
         // Most moves meet none of these blocks, so the walk runs only when one is in reach.
@@ -1403,7 +1428,7 @@ impl crate::game::ServerGame<'_> {
             cells(a0.x.min(b0.x), a1.x.max(b1.x)).any(|x| {
                 cells(a0.z.min(b0.z), a1.z.max(b1.z)).any(|z| {
                     cells(a0.y.min(b0.y), a1.y.max(b1.y))
-                        .any(|y| behaviours.awaits_entities(world.block(x, y, z)))
+                        .any(|y| sought(behaviours, world.block(x, y, z)))
                 })
             })
         });
@@ -1421,6 +1446,7 @@ impl crate::game::ServerGame<'_> {
                 game: self,
                 lp,
                 bounds_at,
+                sought,
             };
             let _ = sunrise_sim::block_contact::sweep_movements(
                 &mut walk,
