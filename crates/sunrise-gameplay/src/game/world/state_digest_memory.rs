@@ -303,7 +303,6 @@ fn travel(game: &ServerGame<'_>) -> Group {
         (pending.root, pending.cause.id()).hash(h);
         plan(h, &pending.plan);
     }
-    sorted(portals.present.iter()).hash(h);
     portals.carrying.len().hash(h);
     for (dim, id, entry) in &portals.carrying {
         (dim.id(), id, entry).hash(h);

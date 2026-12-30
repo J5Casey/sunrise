@@ -22,7 +22,7 @@ use sunrise_gameplay_common::game::block_props::BlockPropsGameExt2 as _;
 use sunrise_gameplay_common::game::end_state::GatewayArrival;
 use sunrise_gameplay_common::game::entity::Entity as _;
 use sunrise_gameplay_common::game::native_entity_refs_common::store_family;
-use sunrise_level::fast_hash::{FxHashMap, FxHashSet};
+use sunrise_level::fast_hash::FxHashMap;
 use sunrise_level::world::{EntityReadGen, LoadedEntityChunk};
 use sunrise_sim::end_gateway::GatewayContact;
 use sunrise_sim::mobs::{Species, spawn_rules};
@@ -134,6 +134,18 @@ fn entity_key_here(lp: &crate::game::server_side::ServerTurn, id: u32) -> Option
         ServerOccupant::Entity(key) => Some(key),
         ServerOccupant::Player(_) => None,
     }
+}
+
+/// Drops the portal state of each entity that died or unloaded: vanilla's ends with the entity.
+pub(in crate::game::server_side) fn forget_departed(lp: &mut crate::game::server_side::ServerTurn) {
+    let store = &lp.common.lv.store;
+    // ORDER-FREE: each entry is kept or dropped on its own
+    lp.lv.portal_states.entities.retain(|&id, _| {
+        let at = EntityId::new(id).and_then(|id| store.by_id(id));
+        at.and_then(ServerOccupant::entity_key)
+            .and_then(|key| store.base(key))
+            .is_some_and(|base| !base.is_removed())
+    });
 }
 
 /// Sort `entries` as the level ticks their entities: in the order they joined.
@@ -420,7 +432,6 @@ pub struct Portals {
     /// (`vehicle_plan`), as vanilla's is, not from where its rider's own tick
     /// has moved it on to since.
     pub(in crate::game) carried_at: FxHashMap<u32, Vec3>, // LOOKUP
-    pub(in crate::game) present: FxHashSet<u32>, // LOOKUP
 }
 
 /// One portal block an entity's walk went into.
@@ -778,21 +789,12 @@ pub(in crate::game::server_side) fn is_arrow(p: &sunrise_sim::projectiles::Proje
             | sunrise_sim::projectiles::ProjectileKind::SpectralArrow { .. }
     )
 }
-/// The projectiles besides arrows that a portal sends on: the thrown items
-/// and fireballs a chunk saves. A pearl has its own rules (it keeps its owner's
-/// dimension) and a wind charge is not saved, so both stay.
+/// The projectiles that meet the portals they fly through: every kind whose
+/// tick applies block effects, so all but llama spit.
 pub(in crate::game::server_side) fn is_portal_projectile(
     p: &sunrise_sim::projectiles::Projectile,
 ) -> bool {
-    use sunrise_sim::projectiles::ProjectileKind;
-    !is_arrow(p)
-        && !matches!(
-            p.kind,
-            ProjectileKind::EnderPearl
-                | ProjectileKind::WindCharge
-                | ProjectileKind::BreezeWindCharge
-        )
-        && sunrise_sim::entity_nbt::saved_with_chunk(p)
+    is_arrow(p) || p.applies_block_effects()
 }
 /// Width and height of a projectile that goes through a portal.
 pub(in crate::game::server_side) fn projectile_box(
@@ -1416,16 +1418,10 @@ impl crate::game::ServerGame<'_> {
             self.server.portals.before.clear();
         }
         let entity_ticking = self.entity_ticking_area(lp);
-        let mut present = std::mem::take(&mut self.server.portals.present);
-        present.clear();
         let (mut keys, mut in_portals) = (Vec::new(), Vec::new());
         let tracked = &lp.lv.portal_states.entities;
         for (key, base) in lp.common.lv.store.iter_live_bases() {
-            let id = base.id.get();
-            let in_portal = tracked.contains_key(&id);
-            if in_portal {
-                present.insert(id);
-            }
+            let in_portal = tracked.contains_key(&base.id.get());
             let Some(family) = family_of(base) else {
                 continue;
             };
@@ -1448,12 +1444,7 @@ impl crate::game::ServerGame<'_> {
         // The first traveller in tick order builds a missing Nether exit portal, which the others then find.
         sort_by_tick_order(lp, &mut in_portals, |&key| key);
         keys.append(&mut in_portals);
-        lp.lv
-            .portal_states
-            .entities
-            .retain(|id, _| present.contains(id));
-        present.clear();
-        self.server.portals.present = present;
+        forget_departed(lp);
         for key in keys {
             self.handle_entity_portal(lp, key);
         }

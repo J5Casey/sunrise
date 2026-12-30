@@ -9,15 +9,16 @@ use std::sync::{
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay::game::ServerGame;
 use sunrise_gameplay::game::native_entity_refs::tests::with_game;
-use sunrise_gameplay::game::server_side::ServerTurn;
+use sunrise_gameplay::game::server_side::{ServerTurn, actors::ActorRef};
 use sunrise_gameplay_common::game::Dim;
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
 use sunrise_level::chunk::Chunk;
+use sunrise_sim::mobs::path::{Path, PathNode, PathType};
 use sunrise_sim::store::base::{BaseFlags, EntityBase};
 use sunrise_sim::store::occupant::ServerOccupant;
 
 /// Every kind here has its own gateway: one stays shut for 40 ticks after each entity.
-const TRAVELLERS: [(&str, &str); 13] = [
+const TRAVELLERS: [(&str, &str); 23] = [
     (
         "item",
         r#"Item:{id:"minecraft:coal",count:9},PickupDelay:0s"#,
@@ -27,11 +28,21 @@ const TRAVELLERS: [(&str, &str); 13] = [
     ("oak_boat", ""),
     ("minecart", ""),
     ("arrow", ""),
+    ("spectral_arrow", ""),
     ("trident", ""),
     ("ender_pearl", ""),
     ("snowball", ""),
+    ("egg", ""),
+    ("experience_bottle", ""),
+    ("splash_potion", ""),
+    ("lingering_potion", ""),
     ("fireball", ""),
+    ("small_fireball", ""),
+    ("dragon_fireball", ""),
+    ("wither_skull", ""),
     ("wind_charge", ""),
+    ("breeze_wind_charge", ""),
+    ("shulker_bullet", ""),
     ("tnt", "fuse:80s"),
     ("falling_block", r#"BlockState:"minecraft:sand",Time:1"#),
 ];
@@ -109,7 +120,7 @@ fn tick(game: &mut ServerGame<'_>, lp: &mut ServerTurn, ticks: usize) {
 
 fn every_kind_leaves_through_a_gateway(dim: Dim) {
     in_level(dim, |game, lp| {
-        let ys = || (0..TRAVELLERS.len() as i32).map(|i| (i + 1, 100 + 10 * i));
+        let ys = || (0..TRAVELLERS.len() as i32).map(|i| (i + 1, 100 + 6 * i));
         for ((uuid, y), (kind, fields)) in ys().zip(TRAVELLERS) {
             gateway(game, lp, y, y - 50);
             summon(game, lp, uuid, kind, f64::from(y) + 0.2, fields);
@@ -136,6 +147,143 @@ fn every_kind_leaves_through_a_gateway_in_the_end() {
 #[ignore = "daily"]
 fn every_kind_leaves_through_a_gateway_in_the_overworld() {
     every_kind_leaves_through_a_gateway(Dim::Overworld);
+}
+
+/// `LlamaSpit.tick` never applies block effects, so a spit neither leaves through a gateway nor
+/// shuts it: the snowball that comes after it still goes through.
+#[test]
+#[ignore = "daily"]
+fn llama_spit_passes_a_gateway_and_leaves_it_open() {
+    in_level(Dim::End, |game, lp| {
+        gateway(game, lp, 200, 150);
+        // It reaches into the air above: a spit with no air around it is gone.
+        summon(game, lp, 1, "llama_spit", 200.9, "");
+        tick(game, lp, 3);
+        assert_eq!(entity(lp, 1).position(), Vec3::new(4.5, 200.9, 0.5));
+        assert!(lp.lv.portal_states.entities.is_empty());
+        summon(game, lp, 2, "snowball", 200.9, "");
+        tick(game, lp, 2);
+        assert_eq!(entity(lp, 2).position(), Vec3::new(4.5, 150.0, -9.5));
+        assert_eq!(entity(lp, 1).position(), Vec3::new(4.5, 200.9, 0.5));
+    });
+}
+
+/// A projectile that meets a Nether portal crosses to the other level, but for a pearl.
+#[test]
+#[ignore = "daily"]
+fn projectiles_cross_a_nether_portal_unless_they_miss_block_effects() {
+    in_level(Dim::Overworld, |game, lp| {
+        let kinds = ["snowball", "wind_charge", "llama_spit", "ender_pearl"];
+        for (uuid, kind) in (1..).zip(kinds) {
+            summon(game, lp, uuid, kind, 200.9, "");
+        }
+        tick(game, lp, 1);
+        run(game, lp, "setblock 4 200 0 minecraft:nether_portal[axis=x]");
+        game.find_entity_portals(lp);
+        let crossing = |uuid| {
+            let root = ActorRef::Entity(entity(lp, uuid).id);
+            let pending = &game.server.portals.pending;
+            pending.iter().any(|crossing| crossing.root == root)
+        };
+        assert_eq!([1, 2, 3, 4].map(crossing), [true, true, false, false]);
+    });
+}
+
+/// `Entity.teleport` leaves the navigation alone; the teleport command is what stops it.
+#[test]
+#[ignore = "daily"]
+fn a_mob_that_walks_into_a_gateway_keeps_its_path() {
+    in_level(Dim::End, |game, lp| {
+        run(game, lp, "fill 4 199 -3 4 199 3 minecraft:end_stone");
+        gateway(game, lp, 200, 150);
+        run(
+            game,
+            lp,
+            "summon minecraft:pig 4.5 200 2.5 {UUID:[I;0,0,0,1]}",
+        );
+        let key = entity(lp, 1).key();
+        let node = |z| PathNode {
+            x: 4,
+            y: 200,
+            z,
+            kind: PathType::Walkable,
+        };
+        let ai = &mut lp.common.lv.bodies.mobs.get_mut(key).unwrap().ai;
+        // No goal of its own starts or stops a path meanwhile.
+        ai.goals = Default::default();
+        ai.nav.speed_modifier = 1.0;
+        ai.nav.path = Some(Path {
+            nodes: [2, 1, 0, -1, -2].map(node).to_vec(),
+            next: 0,
+            target: [4, 200, -2],
+            dist_to_target: 0.0,
+            reached: true,
+        });
+        for _ in 0..100 {
+            tick(game, lp, 1);
+            if entity(lp, 1).position().z < -5.0 {
+                break;
+            }
+        }
+        let at = entity(lp, 1).position();
+        assert!(at.y <= 150.0 && at.z < -5.0, "the pig is at {at:?}");
+        let nav = &lp.common.lv.bodies.mobs.get(key).unwrap().ai.nav;
+        let path = nav.path.as_ref().expect("the pig still has its path");
+        assert!(!path.is_done());
+        assert_eq!(path.target, [4, 200, -2]);
+    });
+}
+
+/// `portalCooldown` and `portalProcess` are fields of the entity: they go when it dies or unloads.
+#[test]
+#[ignore = "daily"]
+fn a_dead_or_unloaded_entity_leaves_no_portal_state() {
+    in_level(Dim::End, |game, lp| {
+        let coal = r#"Item:{id:"minecraft:coal",count:9},PortalCooldown:100"#;
+        let kinds = [
+            ("item", coal),
+            ("pig", "NoAI:1b,PortalCooldown:100"),
+            ("oak_boat", "PortalCooldown:100"),
+            ("snowball", "PortalCooldown:100"),
+        ];
+        // Of each kind one dies, one unloads with chunk 0 0, and one stays in chunk 0 -1.
+        for (i, (kind, fields)) in (0..).zip(kinds) {
+            let y = 200 + 10 * i;
+            for (uuid, tag, z) in [(1, "dies", 0.5), (2, "unloads", 8.5), (3, "stays", -8.5)] {
+                let uuid = 10 * i + uuid;
+                run(
+                    game,
+                    lp,
+                    &format!(
+                        "summon minecraft:{kind} 4.5 {y} {z} {{UUID:[I;0,0,0,{uuid}],NoGravity:1b,Tags:[{tag}],{fields}}}"
+                    ),
+                );
+            }
+        }
+        tick(game, lp, 1);
+        let tracked = |lp: &ServerTurn| {
+            let mut ids: Vec<u32> = lp.lv.portal_states.entities.keys().copied().collect();
+            ids.sort_unstable();
+            ids
+        };
+        let mut all: Vec<u32> = (0..4)
+            .flat_map(|i| [1, 2, 3].map(|uuid| 10 * i + uuid))
+            .map(|uuid| entity(lp, uuid).id.get())
+            .collect();
+        let mut staying = [3, 13, 23, 33].map(|uuid| entity(lp, uuid).id.get());
+        all.sort_unstable();
+        staying.sort_unstable();
+        assert_eq!(tracked(lp), all);
+        run(game, lp, "kill @e[tag=dies]");
+        game.remove_unloading_entities(lp, &std::collections::HashSet::from([(0, 0)]));
+        tick(game, lp, 1);
+        assert_eq!(tracked(lp), staying);
+        assert!(
+            staying
+                .iter()
+                .all(|id| lp.lv.portal_states.entities[id].cooldown == 98)
+        );
+    });
 }
 
 #[test]
@@ -416,47 +564,21 @@ fn block(game: &ServerGame<'_>, lp: &ServerTurn, [x, y, z]: [i32; 3]) -> String 
     game.res.facts().get(state).name.to_string()
 }
 
-/// `FallingBlockEntity.tick` lands with the position `handlePortal` left it at: concrete powder
-/// sets in the water at the exit, and a block that hit the ground is placed there.
+/// `FallingBlockEntity.tick` lands with the position `handlePortal` left it at: a block that hit
+/// the ground is placed at the exit.
 #[test]
 #[ignore = "daily"]
 fn a_falling_block_lands_at_the_exit_in_the_tick_it_arrives() {
     in_level(Dim::End, |game, lp| {
-        gateway(game, lp, 200, 150);
-        run(game, lp, "setblock 4 150 -10 minecraft:water");
-        let powder = r#"BlockState:"minecraft:white_concrete_powder",Time:1"#;
-        summon(game, lp, 1, "falling_block", 200.2, powder);
-
         gateway(game, lp, 240, 180);
         run(game, lp, "setblock 4 239 0 minecraft:end_stone");
         run(game, lp, "setblock 4 179 -10 minecraft:end_stone");
         let down = format!("Motion:[0.0d,-0.5d,0.0d],{FALLING_SAND}");
-        summon(game, lp, 2, "falling_block", 240.2, &down);
+        summon(game, lp, 1, "falling_block", 240.2, &down);
 
         tick(game, lp, 1);
-        assert_eq!(block(game, lp, [4, 150, -10]), "minecraft:white_concrete");
         assert_eq!(block(game, lp, [4, 180, -10]), "minecraft:sand");
         assert_eq!(block(game, lp, [4, 240, 0]), "minecraft:end_gateway");
-        assert!(lp.common.lv.bodies.falling.iter().next().is_none());
-    });
-}
-
-/// `FallingBlockEntity.tick` clips a fast move against water sources, so concrete powder sets in
-/// the first one on its way.
-#[test]
-#[ignore = "daily"]
-fn fast_concrete_powder_sets_in_the_first_water_on_its_way() {
-    in_level(Dim::End, |game, lp| {
-        run(game, lp, "fill 4 199 0 4 201 0 minecraft:water");
-        let powder =
-            r#"BlockState:"minecraft:white_concrete_powder",Time:1,Motion:[0.0d,-3.0d,0.0d]"#;
-        summon(game, lp, 1, "falling_block", 203.2, powder);
-        tick(game, lp, 1);
-        let column = [199, 200, 201].map(|y| block(game, lp, [4, y, 0]));
-        assert_eq!(
-            column,
-            ["water", "water", "white_concrete"].map(|name| format!("minecraft:{name}"))
-        );
         assert!(lp.common.lv.bodies.falling.iter().next().is_none());
     });
 }

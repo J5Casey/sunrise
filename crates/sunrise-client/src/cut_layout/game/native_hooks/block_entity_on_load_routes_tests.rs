@@ -564,7 +564,7 @@ mod tests {
                     )])),
                 )));
                 assert!(
-                    game.finish_falling_block(lp, key, block, ([1, 64, 1], false))
+                    game.finish_falling_block(lp, key, block, [1, 64, 1])
                         .is_none()
                 );
                 assert!(game.entity_discard(lp, entity));

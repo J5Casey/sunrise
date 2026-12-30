@@ -3430,11 +3430,15 @@ impl ServerEntity for Projectile {
         Ok(())
     }
     fn portal_size(&self) -> Option<(f32, f32)> {
-        Some(super::nether_portal::projectile_box(self))
+        super::nether_portal::is_portal_projectile(self)
+            .then(|| super::nether_portal::projectile_box(self))
     }
-    /// Arrows and the thrown items and fireballs a chunk saves.
+    /// A pearl stays in its owner's level.
     fn crosses_levels(&self) -> bool {
-        super::nether_portal::is_arrow(self) || super::nether_portal::is_portal_projectile(self)
+        !matches!(
+            self.kind,
+            sunrise_sim::projectiles::ProjectileKind::EnderPearl
+        )
     }
     /// `ThrowableProjectile.canUsePortal` is always true.
     fn can_use_portal(

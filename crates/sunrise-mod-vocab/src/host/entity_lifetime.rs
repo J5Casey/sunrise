@@ -114,7 +114,7 @@ pub trait EntityLifetimeBackendMut {
     /// value `entity_portal_cooldown` reads, where that read keeps it: the
     /// level's portal state for the kinds its portal walk carries (mobs,
     /// items, experience orbs, boats, minecarts, primed TNT, fireworks,
-    /// tridents, arrows and the thrown items and fireballs a chunk saves).
+    /// tridents and the other projectiles).
     /// Server-only; a negative value or a client-side write is refused. Takes
     /// effect on the next tick: a positive value blocks portal entry (and is
     /// refilled while the entity stands in a portal), and 0 lets it enter at

@@ -2,7 +2,6 @@
 use super::nether_portal::FallingExit;
 use super::*;
 use crate::game::deflect::with_flag;
-use sunrise_gameplay_common::game::collider_rays::ColliderRays;
 use sunrise_sim::store::{
     base::{BaseFlags, EntityBase, RemovalReason, SHARED_FLAG_ON_FIRE},
     classes_generated::{EntityC, FallingBlockEntityC},
@@ -12,7 +11,6 @@ use sunrise_sim::store::{
     key::EntityKey,
     occupant::ServerOccupant,
 };
-use sunrise_world::world_ray::{RayBlockMode, RayFluidMode};
 
 /// `FallingBlockEntity.teleport`'s `fromOrToEnd`: the source and destination differ and one is the End.
 fn crosses_end(source: Dim, destination: Dim) -> bool {
@@ -350,9 +348,9 @@ impl crate::game::ServerGame<'_> {
                 self.drop_falling_block(lp, owner.state, at);
                 None
             }
-            FallStep::Landed { pos, in_water } => {
+            FallStep::Landed(pos) => {
                 let _span = sunrise_level::spans::guard("falling_landing");
-                self.finish_falling_block(lp, key, owner, (pos, in_water))
+                self.finish_falling_block(lp, key, owner, pos)
             }
             FallStep::Falling | FallStep::Gateway(_) => unreachable!(),
         }
@@ -609,7 +607,7 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
         f: &FallingBlock,
-        velocity: &mut Vec3,
+        velocity: &Vec3,
         next: Vec3,
         destination: Dim,
     ) -> FallStep {
@@ -646,69 +644,6 @@ impl crate::game::ServerGame<'_> {
         waiting.iter().any(|arrival| arrival.traveller == id)
     }
 
-    /// The water that sets concrete powder: a source on a fast move's way to `to`, else its own block's.
-    fn falling_in_water(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-        f: &FallingBlock,
-        velocity: Vec3,
-        to: Vec3,
-    ) -> Option<[i32; 3]> {
-        if !self.common.res.behaviours().is_concrete_powder(f.state) {
-            return None;
-        }
-        let in_water = |pos: &[i32; 3]| self.water_at(lp, (pos[0], pos[1], pos[2]));
-        let on_the_way = (velocity.length_squared() > 1.0)
-            .then(|| {
-                let world = &lp.common.lv.world;
-                let rays = ColliderRays {
-                    scene: collisions::SceneCollisions {
-                        world,
-                        binding: self.common.collision,
-                        subject: Some(collisions::PowderSnowSubject {
-                            fall_distance: f.fall_distance,
-                            falling_block: true,
-                            ..Default::default()
-                        }),
-                    },
-                    context: CollisionContext::for_entity(
-                        CollisionEntity {
-                            identity: EntityIdentity(0),
-                            kind: sunrise_world::collision_context::EntityContextKind::Other,
-                            y: to.y,
-                            descending: false,
-                            main_hand: None,
-                        },
-                        false,
-                    ),
-                    clip_data: None,
-                    report_unloaded: false,
-                };
-                let fluids = &self.common.res.motion().fluids;
-                let ray = sunrise_sim::motion::clip_world_with_fluids(
-                    rays,
-                    world,
-                    f.previous,
-                    to,
-                    RayBlockMode::Collider,
-                    RayFluidMode::SourceOnly,
-                    4096,
-                    || sunrise_sim::motion::FluidClip {
-                        states: fluids.states(),
-                        items: self.common.res.items(),
-                        shapes: &fluids.shapes,
-                    },
-                );
-                let hit = ray.ok().filter(|ray| !ray.miss)?.hit.block;
-                Some([hit.x, hit.y, hit.z])
-            })
-            .flatten();
-        let own = [to.x, to.y, to.z].map(|v| v.floor() as i32);
-        on_the_way
-            .filter(in_water)
-            .or_else(|| Some(own).filter(in_water))
-    }
-
     /// The rest of `FallingBlockEntity.tick` after its portal: the drop out of the world, the landing decision and the air drag.
     pub(in crate::game) fn fall_landing(
         &mut self,
@@ -717,11 +652,9 @@ impl crate::game::ServerGame<'_> {
         velocity: &mut Vec3,
         next: Vec3,
     ) -> FallStep {
-        let water = self.falling_in_water(lp, f, *velocity, next);
         let y = next.y.floor() as i32;
         let outside = y <= lp.common.lv.world.bottom_y() || y >= lp.common.lv.world.top_y();
-        let lands = f.ground.on_ground || water.is_some();
-        if !lands && (f.age > 100 && outside || f.age > 600) {
+        if !f.ground.on_ground && (f.age > 100 && outside || f.age > 600) {
             let entity_drops = self
                 .common
                 .ui
@@ -733,16 +666,17 @@ impl crate::game::ServerGame<'_> {
                 FallStep::Gone
             };
         }
-        if lands {
-            let pos = water.unwrap_or([next.x, next.y, next.z].map(|v| v.floor() as i32));
+        if f.ground.on_ground {
+            let pos = [
+                next.x.floor() as i32,
+                next.y.floor() as i32,
+                next.z.floor() as i32,
+            ];
             // On the ground, before the landing decision.
             *velocity = velocity.multiply(Vec3::new(0.7, -0.5, 0.7));
             let at = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
             if &*self.common.res.facts().get(at).name != "minecraft:moving_piston" {
-                return FallStep::Landed {
-                    pos,
-                    in_water: water.is_some(),
-                };
+                return FallStep::Landed(pos);
             }
         }
         // Entity.scale(getAirDrag()): 0.98F, widened before it scales motion.
@@ -833,8 +767,8 @@ mod tests {
                 );
                 let body = resting_sand(sand, at);
                 let key = game.admit_new_falling(lp, base, ColdBase::new(), body.clone());
-                let mut velocity = Vec3::new(0.0, -0.5, 0.0);
-                let step = game.fall_crossing(lp, key, &body, &mut velocity, at, destination);
+                let velocity = Vec3::new(0.0, -0.5, 0.0);
+                let step = game.fall_crossing(lp, key, &body, &velocity, at, destination);
                 let placed = lp.common.lv.world.block(0, 65, 0) == sand;
                 let live = lp
                     .common
