@@ -2535,6 +2535,7 @@ pub(in crate::game) mod capacity_tests {
         let behaviours = sunrise_world::level::Behaviours::load(registry, &root).unwrap();
         let brewing = Brewing {
             recipes: Vec::new(),
+            mods: None,
             reagents: FxHashSet::default(),
             inputs: FxHashSet::from_iter(["minecraft:potion".to_owned()]),
         };

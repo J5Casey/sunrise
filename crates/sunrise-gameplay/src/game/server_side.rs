@@ -95,6 +95,9 @@ pub mod boats;
 pub(in crate::game) mod books_server;
 #[path = "interface/bossbars.rs"]
 pub mod bossbars;
+#[cfg(test)]
+#[path = "modding/brewing_recipe_kind_tests.rs"]
+mod brewing_recipe_kind_tests;
 #[path = "blocks/brewing_remainder.rs"]
 pub(in crate::game) mod brewing_remainder;
 #[path = "items/bucket_empty.rs"]
