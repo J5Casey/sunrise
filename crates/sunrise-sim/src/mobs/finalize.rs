@@ -160,6 +160,13 @@ impl Group {
             _ => None,
         }
     }
+    /// The same data, its school's leader id read through `real`.
+    pub fn relink(self, real: impl FnOnce(u32) -> u32) -> Self {
+        match self {
+            Self::School(leader, look) => Self::School(real(leader), look),
+            other => other,
+        }
+    }
 }
 
 /// What finalizeSpawn needs besides the level: variant tables, enchantments.
@@ -3508,6 +3515,18 @@ mod tests {
         let wide = mob(&catalog(1e6));
         assert_eq!(value(&wide, Attr::MaxHealth), 5000.0);
         assert_eq!(wide.attrs.max_health, 5000.0);
+    }
+
+    #[test]
+    fn relinking_group_data_moves_only_a_schools_leader() {
+        let real = |id: u32| id + 100;
+        let look = Some((1, 2, 3));
+        assert_eq!(
+            Group::School(7, look).relink(real),
+            Group::School(107, look)
+        );
+        let spider = Group::Spider(Some("minecraft:speed"));
+        assert_eq!(spider.clone().relink(real), spider);
     }
 
     #[test]
