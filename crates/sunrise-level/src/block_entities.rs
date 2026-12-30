@@ -1172,6 +1172,10 @@ impl BlockEntities {
         self.wake_at(&(pos.0, pos.1 - 1, pos.2));
     }
     fn wake_at(&mut self, pos: &Pos) {
+        // `sleeping_hoppers` is a subset.
+        if self.asleep.is_empty() {
+            return;
+        }
         self.asleep.remove(pos);
         self.sleeping_hoppers.remove(pos);
     }

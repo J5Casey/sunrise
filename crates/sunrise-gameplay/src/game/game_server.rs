@@ -3089,18 +3089,9 @@ impl crate::game::ServerGame<'_> {
         let [x, y, z] = pos;
         let at = BlockPos::new(x, y, z);
         let previous = lp.common.lv.world.block(x, y, z);
-        let b = self.common.res.behaviours();
-        let server_removal = flags & level_flags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS == 0
-            && b.block(previous) != b.block(state)
-            && !b.keeps_block_entity(previous, state)
-            && (self.common.res.facts().get(previous).block_entity
-                || lp
-                    .common
-                    .lv
-                    .world
-                    .block_entities
-                    .stateful_entity(previous.0)
-                || lp.common.lv.world.block_entities.get(&(x, y, z)).is_some());
+        let (b, facts) = (self.common.res.behaviours(), self.common.res.facts());
+        let server_removal =
+            removes_block_entity_live(b, facts, &lp.common.lv.world, pos, state, flags);
         if !server_removal {
             return self.with_level(lp, |b, level, ticks| {
                 let changed = b.set_block(level, ticks, at, state, flags);
@@ -3147,6 +3138,27 @@ impl crate::game::ServerGame<'_> {
             changed
         })
     }
+}
+
+/// Whether `Level.setBlock` of `state` at `pos` runs a block entity's `preRemoveSideEffects`,
+/// which needs the server at hand.
+pub(in crate::game) fn removes_block_entity_live(
+    b: &Behaviours,
+    facts: &sunrise_items::blocks::BlockFacts,
+    world: &sunrise_level::world::World,
+    [x, y, z]: [i32; 3],
+    state: BlockStateId,
+    flags: i32,
+) -> bool {
+    if flags & level_flags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS != 0 {
+        return false;
+    }
+    let previous = world.block(x, y, z);
+    b.block(previous) != b.block(state)
+        && !b.keeps_block_entity(previous, state)
+        && (facts.get(previous).block_entity
+            || world.block_entities.stateful_entity(previous.0)
+            || world.block_entities.get(&(x, y, z)).is_some())
 }
 
 /// Which snapshot inputs [`crate::game::ServerGame::with_level_access_mode`] populates.

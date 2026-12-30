@@ -445,4 +445,91 @@ fn a_move_tells_the_neighbours_of_its_source() {
     });
 }
 
+/// Air cloned over air is still written, over the barrier the command puts there first, so an
+/// observer facing any cell of the destination hears its block come back, unless it is `strict`.
+/// Read off Java 26.3's own server.
+#[test]
+#[ignore = "daily"]
+fn an_observer_sees_air_cloned_over_air() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.with_turn(|game, lp| {
+        load_chunk(game, lp, 0, 0);
+        for (y, mode, told) in [(200, "", 1), (210, " strict", 0)] {
+            let top = y + 1;
+            for x in [2, 5] {
+                let observer = format!("setblock {x} {y} 5 observer[facing=up] strict");
+                assert!(game.run_command(lp, &observer));
+            }
+            let clone = format!("clone 0 220 4 7 221 7 0 {top} 4{mode}");
+            assert_eq!(
+                run(game, lp, &clone),
+                (true, Some("Successfully cloned 64 block(s)".to_owned()))
+            );
+            for x in [2, 5] {
+                assert_eq!(waiting(lp, [x, y, 5]), told, "observer at {x}{mode}");
+            }
+        }
+    });
+}
+
+/// A clone nothing watches stores each cell once. A torch beside the destination puts the barriers
+/// in too, and the two leave the same blocks, count and written cells behind.
+#[test]
+#[ignore = "daily"]
+fn an_unwatched_clone_leaves_what_a_watched_one_does() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.with_turn(|game, lp| {
+        load_chunk(game, lp, 0, 0);
+        assert!(game.run_command(lp, "scoreboard objectives add h236 dummy"));
+        for mode in ["", " strict", " replace move", " strict replace move"] {
+            let mut runs = [false, true].map(|watched| {
+                for command in [
+                    "fill 0 200 0 15 212 15 stone strict",
+                    "fill 0 200 0 15 212 15 air strict",
+                    "fill 1 201 1 4 202 4 stone strict",
+                    "fill 2 201 1 2 204 4 oak_log[axis=x] strict",
+                    "setblock 4 203 4 barrier strict",
+                    "fill 3 203 1 3 203 4 grass_block strict",
+                    "fill 8 201 8 11 201 11 stone strict",
+                    "setblock 9 202 8 iron_ore strict",
+                    "setblock 7 200 9 stone strict",
+                ] {
+                    assert!(game.run_command(lp, command), "{command}");
+                }
+                if watched {
+                    assert!(game.run_command(lp, "setblock 7 201 9 torch strict"));
+                }
+                lp.common.lv.world.modified.clear();
+                lp.common.lv.world.path_writes = Some(Vec::new());
+                let before = lp.common.lv.world.revision;
+                let said = cloned(game, lp, &format!("clone 1 201 1 4 204 4 8 201 8{mode}"));
+                let world = &mut lp.common.lv.world;
+                let writes = world.revision - before;
+                let mut written: Vec<_> = (world.path_writes.take().unwrap().iter())
+                    .map(|write| write.0)
+                    .collect();
+                written.sort_unstable();
+                written.dedup();
+                let blocks: Vec<_> = (0..16 * 16 * 13)
+                    .map(|i| [i % 16, 200 + i / 256, i / 16 % 16])
+                    .filter(|&at| at != [7, 201, 9])
+                    .map(|[x, y, z]| world.block(x, y, z))
+                    .collect();
+                let modified = world.modified.contains(&(0, 0));
+                (writes, (said, written, blocks, modified))
+            });
+            let [(quiet_writes, quiet), (watched_writes, watched)] = &mut runs;
+            assert_eq!(quiet, watched, "{mode}");
+            assert_eq!(
+                quiet.0.2, 63,
+                "{mode}: a barrier over a barrier is no write"
+            );
+            assert!(quiet.3, "{mode}");
+            assert!(*quiet_writes < *watched_writes, "{mode}");
+        }
+    });
+}
+
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

@@ -301,6 +301,16 @@ impl GameLevel<'_> {
         changed
     }
 
+    /// Whether a write left something that waits for the server: a level event, a spill, or a
+    /// queued sound, particle or `set_removed` notice.
+    pub fn has_unsettled_effects(&self) -> bool {
+        let sent = self.sound_seeds.is_some()
+            && (!self.native_sounds.is_empty() || !self.native_particles.is_empty());
+        sent || !self.events.is_empty()
+            || !self.spill.is_empty()
+            || self.world.block_entities.has_retired_mods()
+    }
+
     pub fn finish_native_block(
         &mut self,
         pos: [i32; 3],
@@ -309,6 +319,9 @@ impl GameLevel<'_> {
         changed: bool,
     ) {
         let landed = self.world.block(pos[0], pos[1], pos[2]);
+        if self.world.block_entities.entityless(landed.0) {
+            return;
+        }
         let key = (pos[0], pos[1], pos[2]);
         let name = &self.facts.get(landed).name;
         // The write has settled: a block entity still here is the landed block's.

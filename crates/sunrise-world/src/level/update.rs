@@ -738,6 +738,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         update_flags: i32,
         limit: i32,
     ) {
+        if !self.b.in_set(state, &self.b.tags.snow)
+            && self.neighbors_ignore(pos, |sim, state| {
+                sim.b.ignores_shape_updates(state) && !sim.level.hears_shape_update(state)
+            })
+        {
+            return;
+        }
         for direction in UPDATE_SHAPE_ORDER {
             let neighbour = rel(pos, direction);
             self.neighbor_shape_changed(
@@ -771,6 +778,14 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             placement.push(super::ticks::PlacementOperation::Effect(
                 super::ticks::PlacementEffect::Neighbors(pos, block, orientation),
             ));
+            return;
+        }
+        if orientation.is_none()
+            && !self.level.redstone_experiments()
+            && self.neighbors_ignore(pos, |sim, state| {
+                sim.b.ignores_neighbor_changes(state) && !sim.level.hears_neighbor_changed(state)
+            })
+        {
             return;
         }
         self.add_and_run(Update::Multi {
@@ -886,6 +901,23 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         self.run_updates();
         self.ticks.wire_graph.end();
+    }
+    /// Whether an update of the six neighbours of `pos` that runs now does nothing: every one's
+    /// block ignores it and nothing listens.
+    fn neighbors_ignore(
+        &self,
+        pos: BlockPos,
+        ignores: impl Fn(&Self, BlockStateId) -> bool,
+    ) -> bool {
+        if self.ticks.updater.count > 0 {
+            return false;
+        }
+        let mut ignored = None;
+        self.level.cardinal_blocks(pos).into_iter().all(|state| {
+            let ignores = ignored == Some(state) || ignores(self, state);
+            ignored = Some(state);
+            ignores
+        })
     }
     fn run_updates(&mut self) {
         loop {

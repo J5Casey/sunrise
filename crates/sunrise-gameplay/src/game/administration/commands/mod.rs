@@ -1419,13 +1419,17 @@ impl crate::game::ServerGame<'_> {
     /// `UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`: the block entity at `pos` goes and drops nothing.
     fn drop_block_entity(&mut self, lp: &mut crate::game::server_side::ServerTurn, pos: [i32; 3]) {
         let key = (pos[0], pos[1], pos[2]);
-        if let Some(sunrise_level::containers::BlockEntity::Jukebox(_)) =
-            lp.common.lv.world.block_entities.remove(&key)
+        let entities = &mut lp.common.lv.world.block_entities;
+        if entities.generation(&key).is_some()
+            && let Some(sunrise_level::containers::BlockEntity::Jukebox(_)) = entities.remove(&key)
         {
             self.jukebox_removed(lp, pos);
         }
         lp.common.lv.world.block_names.remove(&key);
-        lp.common.lv.world.forget_block_entity_source(key);
+        lp.common
+            .lv
+            .world
+            .forget_block_entity_source_unmodified(key);
         lp.lv.hoppers.remove(&key);
     }
     /// `ServerLevel.updateNeighboursOnBlockSet` (`Behaviours::update_neighbours_on_block_set`) for the

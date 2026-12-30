@@ -180,6 +180,12 @@ impl LevelAccess for GameLevel<'_> {
         }
     }
 
+    #[inline]
+    fn hears_neighbor_changed(&self, state: BlockStateId) -> bool {
+        self.native_authoritative
+            && api_values::block_state::block_listens(mod_api::HookId::NeighborChanged, state)
+    }
+
     fn observe_on_place(
         &mut self,
         ticks: &mut Ticks,
@@ -902,6 +908,26 @@ impl LevelAccess for GameLevel<'_> {
             }
         }
     }
+    fn hears_block_write(&self, state: BlockStateId) -> bool {
+        use mod_api::HookId;
+        [HookId::BlockChanged, HookId::NeighborNotify]
+            .into_iter()
+            .any(mod_api::__private::listened)
+            || [
+                HookId::AffectNeighborsAfterRemoval,
+                HookId::NeighborChanged,
+                HookId::OnBlockStateChange,
+                HookId::OnPlace,
+                HookId::UpdateShape,
+            ]
+            .into_iter()
+            .any(|hook| api_values::block_state::block_listens(hook, state))
+    }
+    #[inline]
+    fn hears_shape_update(&self, state: BlockStateId) -> bool {
+        self.native_authoritative
+            && api_values::block_state::block_listens(mod_api::HookId::UpdateShape, state)
+    }
     #[inline]
     fn before_update_shape(
         &mut self,
@@ -1335,17 +1361,12 @@ impl LevelAccess for GameLevel<'_> {
         if self.debug && !self.client_side {
             return None;
         }
-        if !self.world.loaded(pos.x, pos.z)
-            || pos.y < self.world.bottom_y()
-            || pos.y >= self.world.top_y()
-        {
+        if pos.y < self.world.bottom_y() || pos.y >= self.world.top_y() {
             return None;
         }
-        let previous = self.world.block(pos.x, pos.y, pos.z);
         self.world
-            .set_watching(pos.x, pos.y, pos.z, state, false, self.sculk_watched)
-            .ok()?;
-        Some(previous)
+            .replace_watching([pos.x, pos.y, pos.z], state, false, self.sculk_watched)
+            .ok()
     }
     #[inline]
     fn send_block_updated(&mut self, pos: BlockPos) {
