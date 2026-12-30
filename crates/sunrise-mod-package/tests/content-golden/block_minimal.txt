@@ -85,6 +85,7 @@ Content {
             },
             shapes: None,
             collision_shapes: None,
+            support_shapes: None,
             outline_context_shapes: {},
             collision_context_shapes: {},
             interaction_shapes: None,

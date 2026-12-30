@@ -474,6 +474,7 @@ impl<'a> Plan<'a> {
                     })
                 };
                 let collision_shapes = decl.collision_shapes.as_ref().map(resolve).transpose()?;
+                let support_shapes = decl.support_shapes.as_ref().map(resolve).transpose()?;
                 let mut template_occlusion_full = Vec::new();
                 if decl.properties.occludes == Some(true) && shapes.is_none() {
                     use sunrise_world::{
@@ -565,6 +566,7 @@ impl<'a> Plan<'a> {
                     item: None,
                     shapes,
                     collision_shapes,
+                    support_shapes,
                     is_air,
                     has_fluid,
                     offset_limits: Vec::new(),
@@ -1220,6 +1222,9 @@ impl<'a> Plan<'a> {
                 } else if forced && let Some(solid) = b.force_solid {
                     value = (value & !1) | i64::from(solid);
                 }
+                if b.support_shapes.is_some() {
+                    value |= i64::from(state_flags::SUPPORT_SHAPE);
+                }
                 *flags = with_conductor_bit(value, declared, shape)?.into();
             }
         }
@@ -1611,9 +1616,10 @@ impl<'a> Plan<'a> {
 
     /// The states whose block entity publishes their shapes (`shapes_from_block_entity`), in
     /// the collision and support tables, which mark such states in their scan metadata.
-    fn published_states(&self, tag: &mut Tag) -> Result<()> {
+    fn published_states(&self, tag: &mut Tag, table: ShapeTable) -> Result<()> {
         self.list_states(tag, "published_shapes", |decl| {
-            decl.shapes_from_block_entity
+            let fixed = table == ShapeTable::Support && decl.support_shapes.is_some();
+            decl.shapes_from_block_entity && !fixed
         })
     }
 

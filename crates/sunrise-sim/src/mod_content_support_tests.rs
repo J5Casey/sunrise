@@ -18,6 +18,8 @@ const FULL: &str = "[[0,0,0,1,1,1]]";
 const HALVES: &str = "[[0,0,0,1,0.5,1],[0,0.5,0,1,1,1]]";
 const NINE: &str = "[[0,0,0,1,0.5625,1]]";
 const POST: &str = "[[0.375,0,0.375,0.625,1,0.625]]";
+/// `box(7,0,7,9,1,9)`: what a hanging block without collision holds a lantern by.
+const HANGER: &str = "[[0.4375,0,0.4375,0.5625,0.0625,0.5625]]";
 const RING: &str =
     "[[0,0,0,1,1,0.125],[0,0,0.875,1,1,1],[0,0,0.125,0.125,1,0.875],[0.875,0,0.125,1,1,0.875]]";
 
@@ -28,6 +30,7 @@ const fn bits(full: i64, center: i64, rigid: i64) -> i64 {
 const ALL: i64 = bits(63, 63, 63);
 const DOWN_ONLY: i64 = bits(1, 1, 1);
 const POST_BITS: i64 = bits(0, 0b11, 0);
+const HANGER_BITS: i64 = bits(0, 1, 0);
 const RING_BITS: i64 = bits(0b111100, 0b111100, 63);
 /// Vanilla's exported row of every `minecraft:scaffolding` state.
 const SCAFFOLDING_BITS: i64 = bits(0b10, 0b10, 0b10);
@@ -43,6 +46,10 @@ fn shapes(boxes: &str) -> String {
 }
 fn collision(boxes: &str) -> String {
     format!(r#","collision_shapes":{{"default":{boxes}}}"#)
+}
+
+fn support(boxes: &str) -> String {
+    format!(r#","support_shapes":{{"default":{boxes}}}"#)
 }
 
 fn support_mod(dir: &Path, blocks: &[(&str, String)]) -> ContentMod {
@@ -153,6 +160,49 @@ fn a_declared_shape_decides_the_sturdy_bits() {
             ),
             ALL,
         ),
+        // A declared support shape stands over the collision shape...
+        (
+            "hanger",
+            block("plain", &format!("{}{}", collision("[]"), support(HANGER))),
+            HANGER_BITS,
+        ),
+        ("support_only", block("plain", &support(NINE)), DOWN_ONLY),
+        // ...over a support shape of the template's class, a hanging sign's outline and
+        // scaffolding's collision...
+        ("held_leaves", block("leaves", &support(FULL)), ALL),
+        (
+            "held_sign",
+            block("sign", &format!("{}{}", shapes(FULL), support(NINE))),
+            DOWN_ONLY,
+        ),
+        (
+            "held_scaffold",
+            block("plain", &format!("{}{SCAFFOLDING}", support("[]"))),
+            0,
+        ),
+        // ...and stays where it was declared when the block has an offset.
+        (
+            "held_offset",
+            block(
+                "plain",
+                &format!(
+                    r#"{}{},"properties":{{"offset":"XZ"}}"#,
+                    shapes(FULL),
+                    support(FULL)
+                ),
+            ),
+            ALL,
+        ),
+        (
+            "held_state",
+            block(
+                "axis",
+                &format!(
+                    r#","support_shapes":{{"properties":["axis"],"values":{{"x":{HANGER}}},"default":{POST}}}"#
+                ),
+            ),
+            HANGER_BITS,
+        ),
         (
             "spawns",
             block(
@@ -212,11 +262,13 @@ fn a_declared_shape_decides_the_sturdy_bits() {
         let top = column(&mobs, state, 1) & i64::from(STURDY_TOP) != 0;
         assert_eq!(top, expected & 2 != 0, "{name}: STURDY_TOP");
     }
-    assert_eq!(
-        column(&behaviours, first("per_state") + 1, 0),
-        POST_BITS,
-        "the second state has its own shape"
-    );
+    for name in ["per_state", "held_state"] {
+        assert_eq!(
+            column(&behaviours, first(name) + 1, 0),
+            POST_BITS,
+            "{name}: the second state has its own shape"
+        );
+    }
     for (name, spawns) in [("spawns", true), ("refuses", false)] {
         let valid = column(&mobs, first(name), 1) & i64::from(VALID_SPAWN) != 0;
         assert_eq!(valid, spawns, "{name}: the default spawn rule");
@@ -228,6 +280,8 @@ struct Level {
     blocks: HashMap<BlockPos, BlockStateId>,
     air: BlockStateId,
     random: LevelRandom,
+    /// The one block whose block entity publishes a collision shape.
+    published: Option<(BlockStateId, VoxelShape)>,
 }
 impl BlockEntityNeighbors for Level {}
 impl LevelAccess for Level {
@@ -246,6 +300,10 @@ impl LevelAccess for Level {
     fn game_time(&self) -> i64 {
         0
     }
+    fn published_collision_shape(&self, _: BlockPos, state: BlockStateId) -> Option<VoxelShape> {
+        let (block, shape) = self.published.as_ref()?;
+        (*block == state).then(|| shape.clone())
+    }
 }
 
 fn state(registry: &BlockRegistry, name: &str, properties: &[(&str, &str)]) -> BlockStateId {
@@ -257,14 +315,21 @@ fn state(registry: &BlockRegistry, name: &str, properties: &[(&str, &str)]) -> B
     registry.id(&state).unwrap()
 }
 
-/// What stays on a block once it takes the place of the stone all of it was attached to.
-fn kept(b: &Behaviours, registry: &BlockRegistry, block: BlockStateId) -> [bool; 6] {
+/// What stays on a block once it takes the place of the stone all of it was attached to, with the
+/// shape its block entity publishes.
+fn kept(
+    b: &Behaviours,
+    registry: &BlockRegistry,
+    block: BlockStateId,
+    published: Option<VoxelShape>,
+) -> [bool; 6] {
     let air = registry.default_state("minecraft:air").unwrap();
     let stone = registry.default_state("minecraft:stone").unwrap();
     let mut level = Level {
         blocks: HashMap::new(),
         air,
         random: LevelRandom::for_level(LegacyRandom::new(1)),
+        published: published.map(|shape| (block, shape)),
     };
     let mut ticks = Ticks::new(0);
     ticks.add_empty_chunk(ChunkPos::new(0, 0)).unwrap();
@@ -337,6 +402,32 @@ fn attachments_follow_a_declared_shape() {
         ("no_collision", block("stone", &collision("[]")), [false; 6]),
         // Firmer than its template.
         ("filled", block("end_rod", &shapes(FULL)), [true; 6]),
+        (
+            "hanger",
+            block("stone", &format!("{}{}", collision("[]"), support(HANGER))),
+            [false, false, false, false, false, true],
+        ),
+        // `Block.isExceptionForConnection`: a fence never joins leaves.
+        (
+            "held_leaves",
+            block("oak_leaves", &support(FULL)),
+            [true, true, true, true, false, true],
+        ),
+        // Its collision moves with the column and holds none of these alone.
+        (
+            "held_offset",
+            block(
+                "stone",
+                &format!(
+                    r#"{}{},"properties":{{"offset":"XZ"}}"#,
+                    shapes(POST),
+                    support(FULL)
+                ),
+            ),
+            [true; 6],
+        ),
+        // A template without a cached support of its own.
+        ("held_bamboo", block("bamboo", &support(FULL)), [true; 6]),
     ];
     let blocks: Vec<(&str, String)> = cases
         .iter()
@@ -350,12 +441,23 @@ fn attachments_follow_a_declared_shape() {
     let mobs = MobData::load(&ResourceRoot::directory(root.clone()), registry.len()).unwrap();
     for (name, _, expected) in &cases {
         let state = registry.default_state(&format!("prop:{name}")).unwrap();
-        assert_eq!(kept(&b, registry, state), *expected, "{name}");
+        assert_eq!(kept(&b, registry, state, None), *expected, "{name}");
+        assert!(b.has_cached_support(state), "{name}");
         assert_eq!(
             mobs.state(state).flags & STURDY_TOP != 0,
             b.is_face_sturdy(state, Direction::Up),
             "{name}: STURDY_TOP"
         );
+    }
+
+    // A published shape is the support unless the block declares one; fences read the cached bits.
+    for (name, expected) in [
+        ("no_collision", [true, true, true, true, false, true]),
+        ("hanger", [false, false, false, false, false, true]),
+    ] {
+        let state = registry.default_state(&format!("prop:{name}")).unwrap();
+        let published = Some(VoxelShape::block());
+        assert_eq!(kept(&b, registry, state, published), expected, "{name}");
     }
 
     // World generation's support shapes give the exported bits for every vanilla and declared state.

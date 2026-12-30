@@ -624,6 +624,20 @@ shape of its own keeps that rule: leaves, fence gates, mud, soul sand, snow laye
 chorus flowers keep the template's support, and hanging signs take it from the outline. A block with
 scaffolding's context collision supports as `minecraft:scaffolding` does.
 
+`support_shapes` declares that shape by itself, as a `getBlockSupportShape` override does in Java, in
+the same table format. It stands over all of the above, over the block's random offset (it stays
+exactly where it is declared) and over a shape its block entity publishes, and changes nothing but
+sturdy-face support. A chain with no collision that still holds a lantern below it, but no torch on
+top:
+
+```json
+{
+  "template": "minecraft:stone",
+  "collision_shapes": { "default": [] },
+  "support_shapes": { "default": [[0.4375, 0, 0.4375, 0.5625, 0.0625, 0.5625]] }
+}
+```
+
 It likewise decides the redstone conductor bit (`BlockState.isRedstoneConductor`, which chests and
 hoppers read): the bit is set exactly when the shape (`collision_shapes`, else `shapes`) is the full
 cube, as vanilla's `isCollisionShapeFullBlock` tests, and cleared for any other shape. A template that
@@ -656,7 +670,8 @@ value tuples, malformed boxes and duplicate property names reject the mod with a
 than silently ignoring a typo. Omitted `shapes` preserves the template outline (or the connecting
 block's `thickness` outline). Omitted `collision_shapes` preserves the existing behavior: a declared
 outline also becomes collision, otherwise the template collision is retained. An explicit collision
-table can be used without an outline override, and overrides `thickness` collision too.
+table can be used without an outline override, and overrides `thickness` collision too. Omitted
+`support_shapes` leaves support on the rules above.
 
 ##### Entity-context shape declarations
 

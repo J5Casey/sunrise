@@ -52,6 +52,7 @@ use sunrise_world::{
     block_support::sturdy_bits,
     dynamic_support::scaffolding_stable_shape,
     fluid::{FluidKind, FluidState},
+    level::data::state_flags,
     worldgen::additions::{self, Addition},
 };
 
@@ -963,11 +964,11 @@ fn tables(base: &Path, plan: &Plan, overlay: &Overlay<'_>, jobs: &[(&str, u64)])
             plan.nbt(&mut named.tag);
             if name == "cached-collision.nbt" || name == "worldgen/blocks/cached-collision.nbt" {
                 plan.declared_shapes(&mut named.tag, ShapeTable::Collision)?;
-                plan.published_states(&mut named.tag)?;
+                plan.published_states(&mut named.tag, ShapeTable::Collision)?;
                 plan.scaffolding_states(&mut named.tag)?;
             } else if name == "worldgen/blocks/cached-support.nbt" {
                 plan.declared_shapes(&mut named.tag, ShapeTable::Support)?;
-                plan.published_states(&mut named.tag)?;
+                plan.published_states(&mut named.tag, ShapeTable::Support)?;
             } else if name == "occlusion.nbt" {
                 plan.declared_shapes(&mut named.tag, ShapeTable::Occlusion)?;
             } else if name == "worldgen/blocks/block-properties.nbt" {

@@ -757,6 +757,7 @@ struct NewBlock<'a> {
     item: Option<String>,
     shapes: Option<Vec<VoxelShape>>,
     collision_shapes: Option<Vec<VoxelShape>>,
+    support_shapes: Option<Vec<VoxelShape>>,
     /// The template's `isAir` property, which precedes the fluid check in the walk evaluator.
     is_air: bool,
     /// Whether each shaped state contains fluid, including intrinsic template fluids.
@@ -831,6 +832,9 @@ impl NewBlock<'_> {
     /// `getBlockSupportShape` in the empty context, at `BlockPos.ZERO` for a shape with an offset;
     /// none where the template's own stays.
     fn declared_support(&self, index: usize) -> Option<VoxelShape> {
+        if let Some(shapes) = &self.support_shapes {
+            return Some(shapes[index].clone());
+        }
         match self.support {
             SupportRule::Collision
                 if self.decl.context_collision == Some(ContextCollision::Scaffolding) =>
