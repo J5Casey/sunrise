@@ -1257,6 +1257,7 @@ impl<'a> Plan<'a> {
                 }
             }
             "gameplay-facts.json" => states(doc, "states", false)?,
+            "attributes.json" => supplier_rows::add(doc, &self.entity_types)?,
             "creative-inventory.json" => self.creative_tabs(doc)?,
             "block-behaviours.json" => {
                 states(doc, "states", false)?;
