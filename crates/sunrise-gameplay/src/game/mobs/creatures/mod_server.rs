@@ -7489,6 +7489,12 @@ impl crate::game::ServerGame<'_> {
                     let _ = self.level_set(lp, [pos.x, pos.y, pos.z], lit);
                 }
             },
+            ArrowEvent::Douse {
+                pos,
+                state,
+                owner,
+                guest,
+            } => self.projectile_doused_at(lp, (owner, guest), pos, state),
             ArrowEvent::SplashEvent => {
                 self.projectile_event(lp, "minecraft:splash", None, [at.x, at.y, at.z]);
             }
@@ -9309,6 +9315,14 @@ impl crate::game::ServerGame<'_> {
         }
         for event in pending_arrow_events {
             self.server_arrow_event(lp, pos, event);
+            // The block changed before the arrow hit it: it sticks in what is left.
+            if let sunrise_sim::entities::arrows::ArrowEvent::Douse { pos, state, .. } = event
+                && let Some(arrow) = p.arrow.as_mut()
+                && arrow.in_ground
+                && arrow.last_state == Some(state)
+            {
+                arrow.last_state = Some(lp.common.lv.world.block(pos.x, pos.y, pos.z));
+            }
         }
         let wind = matches!(
             p.kind,
