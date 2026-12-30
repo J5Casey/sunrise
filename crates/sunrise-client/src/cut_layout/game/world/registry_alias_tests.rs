@@ -276,6 +276,7 @@ fn check_world(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
         "entity @e[type=item,nbt={Item:{id:\"minecraft:diamond\",count:6}}]",
         "data block 13 100 8 {lock:{items:[\"demo:ruby\",\"minecraft:diamond\"]}}",
         "entity @e[type=item_display,nbt={item:{id:\"demo:ruby\",components:{\"minecraft:lock\":{items:\"demo:ruby\"}}}}]",
+        "entity @e[type=chest_minecart,nbt={Items:[{Slot:0b,id:\"demo:ruby\",count:4},{Slot:1b,id:\"minecraft:diamond\",count:2}]}]",
     ] {
         run(game, lp, &format!("execute if {test}"));
     }
@@ -605,6 +606,7 @@ fn a_world_saved_under_old_ids_opens_and_saves_under_the_new_ones() {
                         "summon item 8.5 105 8.5 {Item:{id:\"demo:old_gem\",count:6},NoGravity:1b,PickupDelay:32767s}",
                         "setblock 13 100 8 chest{lock:{items:[\"demo:old_ruby\",\"demo:old_gem\"]}}",
                         "summon item_display 8.5 105 8.5 {item:{id:\"demo:old_ruby\",count:1,components:{\"minecraft:lock\":{items:\"demo:old_ruby\"}}}}",
+                        "summon chest_minecart 9.5 101 8.5 {Items:[{Slot:0b,id:\"demo:old_ruby\",count:4},{Slot:1b,id:\"demo:old_gem\",count:2}]}",
                     ] {
                         run(game, lp, command);
                     }
