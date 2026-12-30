@@ -488,6 +488,7 @@ pub trait BoatsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         // sits in (`isPushedByFluid`), before `floatBoat` scales the velocity.
         // updateFluidInteraction: in water the fall resets.
         let fluid_bounds = b.bounds_at(*pos);
+        let splash_velocity = *vel;
         let (water, _, _) = sunrise_sim::entities::update_entity_fluids(
             fluid_bounds,
             *pos,
@@ -497,8 +498,8 @@ pub trait BoatsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &self.res.motion().fluids,
             &self.loop_context,
         );
-        if water > 0.0 {
-            b.fall_distance = 0.0;
+        if b.record_water_contact(water) {
+            self.side_boat_water_splash(lp, key, *pos, splash_velocity);
         }
         // floatBoat
         // `-getGravity()`: none with NoGravity.
@@ -665,6 +666,33 @@ pub trait BoatsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         .apply_block_speed(*pos, vel);
         self.boat_step_on(lp, key, id, b, *pos, vel);
         self.boat_stuck_in_blocks(&lp.common, b, *pos);
+    }
+
+    /// Samples water at the start of a tick on a side that does not move this boat.
+    fn tick_passive_boat_water(
+        &mut self,
+        lp: &mut crate::game::Turn<Self::TurnSide>,
+        key: EntityKey,
+        pos: Vec3,
+        velocity: Vec3,
+    ) {
+        let Some(boat) = lp.common.lv.bodies.boats.get_mut(key) else {
+            return;
+        };
+        let bounds = boat.bounds_at(pos);
+        let mut probe = velocity;
+        let (water, _, _) = sunrise_sim::entities::update_entity_fluids(
+            bounds,
+            pos,
+            bounds.max_position().y,
+            &mut probe,
+            &lp.common.lv.world,
+            &self.res.motion().fluids,
+            &self.loop_context,
+        );
+        if boat.record_water_contact(water) {
+            self.side_boat_water_splash(lp, key, pos, velocity);
+        }
     }
 
     /// `Entity.canSimulateMovement`: for a boat (`AUTHORITATIVE_SIDE`).
@@ -872,6 +900,8 @@ pub struct Boat {
     pub(in crate::game) old_status: Status,
     /// `AbstractBoat.oldStatus` is null until the first tick has set a status.
     pub(in crate::game) status_known: bool,
+    /// Prior water contact, absent until the first base tick samples the hull.
+    water_contact: Option<bool>,
     pub(in crate::game) water_level: f64,
     pub(in crate::game) land_friction: f32,
     pub out_of_control: f32,
@@ -1067,6 +1097,7 @@ impl Boat {
             status: Status::InAir,
             old_status: Status::InAir,
             status_known: false,
+            water_contact: None,
             water_level: 0.0,
             land_friction: 0.0,
             out_of_control: 0.0,
@@ -1161,6 +1192,14 @@ impl Boat {
     /// The box of this boat were its position `p`.
     pub fn bounds_at(&self, p: Vec3) -> Aabb {
         Self::box_with(self.size_answer, p)
+    }
+    /// Resets fall distance in water and reports a dry-to-wet transition after the first tick.
+    fn record_water_contact(&mut self, water_height: f64) -> bool {
+        let wet = water_height > 0.0;
+        if wet {
+            self.fall_distance = 0.0;
+        }
+        self.water_contact.replace(wet) == Some(false) && wet
     }
     /// What the boat's size listeners answered, for [`Self::box_with`].
     pub fn size_answer(&self) -> Option<sunrise_sim::pose::SizeAnswer> {
