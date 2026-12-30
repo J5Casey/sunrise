@@ -6,3 +6,4 @@ sunrise-gameplay game::server_side::spill::shared_component_block_tests::a_creat
 sunrise-gameplay game::server_side::spill::shared_component_block_tests::a_placed_blocks_drop_and_pick_hold_the_value_its_item_shared lib daily child-process
 sunrise-gameplay game::server_side::spill::shared_component_block_tests::a_value_emptied_in_a_block_drops_and_saves_in_the_form_its_item_was_first_saved_in lib daily child-process
 sunrise-gameplay game::server_side::spill::shared_component_block_tests::blocks_at_the_same_position_of_two_dimensions_each_drop_their_own_shared_value lib daily child-process
+sunrise-gameplay game::server_side::spill::shared_component_block_tests::two_loaded_blocks_keep_the_forms_their_shared_values_were_first_saved_in lib daily child-process

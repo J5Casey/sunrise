@@ -576,6 +576,104 @@ fn a_broken_box_drops_its_stacks_as_they_are_and_fills_no_cache() {
     });
 }
 
+/// The count `/data get block` reads of the stew in the chest at `at`.
+fn viewed_count(game: &ServerGame<'_>, lp: &ServerTurn, at: [i32; 3]) -> Option<i32> {
+    let chest = game.block_entity_nbt(lp, at)?;
+    match chest.get("Items") {
+        Some(Tag::List(items)) => saved_count(items.first()?),
+        _ => None,
+    }
+}
+
+/// The second chest's stew was first encoded as 4, whatever counts the first one's was read with.
+#[test]
+#[ignore = "daily"]
+fn two_loaded_blocks_keep_the_forms_their_shared_values_were_first_saved_in() {
+    let flag = "SUNRISE_SHARED_COMPONENT_LOADED_CHILD";
+    if run_fresh_cases(
+        "game::server_side::spill::shared_component_block_tests::two_loaded_blocks_keep_the_forms_their_shared_values_were_first_saved_in",
+        flag,
+        &["save_off", "save_off_first_unread", "eager_save"],
+    ) {
+        return;
+    }
+    let case = std::env::var(flag).unwrap();
+    let (first, second) = ([33, 65, 0], [32, 65, 0]);
+    let key = (2, 0);
+    with_engines(|game, lp, _| {
+        let (registry, biomes) = (game.pack.assets.registry, game.common.res.biomes());
+        let items = game.common.res.shared_items();
+        let root = game.server.session.fixture_root_path().clone();
+        let save = Arc::new(sunrise_sim::save::SaveDir::new(
+            root,
+            lp.common.lv.world.shape,
+            Some(items.clone()),
+        ));
+        let mut chunk = Chunk::with_layout(key.0, key.1, lp.common.lv.world.layout());
+        chunk.lit = true;
+        let chest = registry.default_state("minecraft:chest").unwrap();
+        for [x, y, z] in [first, second] {
+            chunk.set(x & 15, y, z & 15, chest.0);
+            let mut slots = vec![None; 27];
+            slots[0] = Some(stew(4));
+            let entity = BlockEntity::Chest(slots);
+            chunk.block_entities.push(((x, y, z), entity));
+        }
+        save.save(&[Arc::new(chunk)], registry, biomes).unwrap();
+        items.encoder_cache().clear();
+        let mut chunk = save.load(key.0, key.1, registry, biomes).unwrap();
+        chunk.lit = true;
+        let world = &mut lp.common.lv.world;
+        world.install_chunk_block_entities(&mut chunk);
+        world.chunks.insert(key, Arc::new(chunk));
+        lp.lv.save.0 = save;
+
+        let mut now = std::time::Instant::now();
+        let mut eager_save = |game: &mut ServerGame<'_>, lp: &mut ServerTurn| {
+            if case == "eager_save" {
+                lp.common.lv.world.modified.insert(key);
+                game.save_chunks_eagerly_at(lp, now);
+                lp.lv.save.0.flush().unwrap();
+                now += std::time::Duration::from_secs(11);
+            }
+        };
+        let inside = |lp: &ServerTurn, [x, y, z]: [i32; 3]| match lp
+            .common
+            .lv
+            .world
+            .block_entities
+            .get(&(x, y, z))
+        {
+            Some(BlockEntity::Chest(slots)) => slots[0].clone().unwrap(),
+            other => panic!("no chest: {other:?}"),
+        };
+        eager_save(game, lp);
+        assert_eq!(viewed_count(game, lp, second), Some(4));
+        let mut seen = Vec::new();
+        for (at, counts) in [(first, [3, 2, 1, 0].as_slice()), (second, &[3, 2, 1])] {
+            let stack = inside(lp, at);
+            for &count in counts {
+                set_stew(game, lp, &stack, count);
+                eager_save(game, lp);
+                if at == second || case != "save_off_first_unread" {
+                    seen.push(viewed_count(game, lp, at));
+                }
+            }
+        }
+        assert_eq!(seen[seen.len() - 3..], [Some(4); 3], "{seen:?}");
+        let expected = if case == "save_off_first_unread" {
+            1
+        } else {
+            2
+        };
+        assert_eq!(
+            items.encoder_cache().len(),
+            expected,
+            "one entry for each stew"
+        );
+    });
+}
+
 /// The slots, and -1 for the cursor, that the guest was sent since the last call.
 fn corrected(rx: &std::sync::mpsc::Receiver<sunrise_sim::lan::Out>) -> Vec<i16> {
     use sunrise_protocol::packets::play::Clientbound;
