@@ -166,6 +166,14 @@ impl TestLevel {
 }
 impl crate::level::BlockEntityNeighbors for TestLevel {}
 impl LevelAccess for TestLevel {
+    /// The id counts the events so far, so a test sees when the entity was made.
+    fn construct_entity(&mut self) -> Option<NewEntity> {
+        Some(NewEntity {
+            id: self.events.len() as u32,
+            random: (0, None),
+            uuid: [0; 4],
+        })
+    }
     fn cake_can_eat(&self, vanilla: bool) -> bool {
         self.cake_asks.set(self.cake_asks.get() + 1);
         self.cake_answer.unwrap_or(vanilla)
@@ -1467,6 +1475,33 @@ fn snowy_grass_and_chests_pair() {
     let air = w.b().air();
     w.set(BlockPos::new(4, 1, 0), air);
     assert_eq!(w.prop(BlockPos::new(3, 1, 0), "type"), "single");
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_falling_block_is_made_before_its_write_drops_what_stood_on_it() {
+    for dependent in ["torch", "sea_pickle", "rail", "white_carpet"] {
+        let mut w = world!();
+        let at = BlockPos::new(0, 5, 0);
+        w.put(at, w.id("sand", &[]));
+        let carried = w.id(dependent, &[]);
+        w.put(BlockPos::new(0, 6, 0), carried);
+        let sand = w.get(at);
+        w.b().sim(&mut w.level, &mut w.ticks).tick_block(sand, at);
+        let events = &w.level.events;
+        let dropped = events
+            .iter()
+            .position(|e| matches!(e, LevelEvent::DropResources { state, .. } if *state == carried))
+            .unwrap_or_else(|| panic!("{dependent} drops: {events:?}"));
+        let made = events.iter().find_map(|e| match e {
+            LevelEvent::FallingBlock { entity, .. } => *entity,
+            _ => None,
+        });
+        assert!(
+            made.is_some_and(|entity| entity.id as usize <= dropped),
+            "{dependent} dropped before the sand was made: {events:?}"
+        );
+    }
 }
 
 #[test]

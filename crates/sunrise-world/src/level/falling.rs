@@ -34,11 +34,14 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             .with_bool(state, b.props.waterlogged, false)
             .unwrap_or(state);
         let legacy = b.legacy_block(b.fluid(state));
+        // Before the write: what the write drops takes the seeds and ids after this one's.
+        let entity = self.level.construct_entity();
         self.set_block_and_update(pos, legacy);
         self.emit(LevelEvent::FallingBlock {
             pos,
             state: carried,
             hurt_per_distance,
+            entity,
         });
     }
     /// `FallingBlock.tick` (and `SpeleothemBlock`'s falling stalactites).

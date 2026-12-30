@@ -1083,6 +1083,8 @@ pub struct GameLevel<'w> {
     pub rand_sequences: &'w mut sunrise_items::random_sequences::RandomSequences,
     pub pending: &'w mut spill_common::Pending,
     pub spill: &'w mut spill_common::Spill,
+    /// The server's entity id counter; None on a client and once the ids ran out.
+    pub entity_ids: Option<&'w mut u32>,
     /// Where the chunk tickets let blocks tick.
     pub tickets: sunrise_sim::ticket_levels::Levels,
     pub random_tick_sections: &'w mut sunrise_sim::random_tick_sections::RandomTickSections,

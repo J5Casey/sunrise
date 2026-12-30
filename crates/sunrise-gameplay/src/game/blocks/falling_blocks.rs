@@ -703,6 +703,82 @@ mod tests {
     };
     use sunrise_core::position::BlockPos;
 
+    /// `Entity.<init>`'s UUID from `seed`, and its random after the draw.
+    fn made_from(seed: i64) -> ([i32; 4], u64) {
+        let mut random = sunrise_core::random::LegacyRandom::new(seed);
+        let uuid = sunrise_sim::save::insecure_uuid(&mut random);
+        (uuid, random.state())
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_falling_block_takes_its_seed_and_id_before_the_items_its_write_drops() {
+        use crate::game::native_entity_refs::tests::{
+            prepare_entity_ticking_neighborhood, with_game_at,
+        };
+        use sunrise_level::random_source::{record_seeds, replay_seeds, unique_seed};
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            game.with_turn(|game, lp| {
+                game.load_server_loot();
+                prepare_entity_ticking_neighborhood(
+                    game,
+                    lp,
+                    sunrise_core::position::ChunkPos::new(0, 0),
+                );
+                let cases = [
+                    ("minecraft:sand", "minecraft:torch"),
+                    ("minecraft:sand", "minecraft:sea_pickle"),
+                    ("minecraft:gravel", "minecraft:rail"),
+                    ("minecraft:gravel", "minecraft:white_carpet"),
+                ];
+                for (x, (falling, dependent)) in cases.into_iter().enumerate() {
+                    let registry = &game.pack.assets.registry;
+                    let falling = registry.default_state(falling).unwrap();
+                    let on_top = registry.default_state(dependent).unwrap();
+                    let at = BlockPos::new(x as i32 * 3, 100, 1);
+                    let world = &mut lp.common.lv.world;
+                    world.set(at.x, at.y, at.z, falling).unwrap();
+                    world.set(at.x, at.y + 1, at.z, on_top).unwrap();
+                    lp.common.lv.block_ticks.schedule_block(
+                        game.common.level_data.game_time,
+                        at,
+                        game.common.res.behaviours().block(falling),
+                        0,
+                        sunrise_core::ticks::TickPriority::Normal,
+                    );
+                    let before = game.server.next_entity;
+                    let (seeds, tape) = record_seeds(|| [unique_seed(), unique_seed()]);
+                    replay_seeds(tape.clone(), || {
+                        game.tick_scheduled(lp).unwrap();
+                        game.server_process_level_events(lp).unwrap();
+                    });
+                    assert!(tape.complete(), "{dependent}: two entities, two seeds");
+
+                    let store = &lp.common.lv.store;
+                    let made = |key| {
+                        let base = store.base(key).unwrap();
+                        let random = store.cold(key).unwrap().random.as_ref().unwrap();
+                        (base.id.get(), base.uuid, random.state())
+                    };
+                    let blocks = &lp.common.lv.bodies.falling;
+                    let (key, _) = blocks.iter().find(|(_, f)| f.start_pos == at).unwrap();
+                    let (uuid, state) = made_from(seeds[0]);
+                    assert_eq!(made(key), (before + 1, uuid, state), "under {dependent}");
+                    let items = &lp.common.lv.bodies.items;
+                    let mut dropped = items.iter().map(|(key, item)| (made(key), &item.stack));
+                    let ((id, uuid, _), stack) =
+                        dropped.find(|((id, ..), _)| *id > before).unwrap();
+                    assert_eq!(&*stack.item, dependent);
+                    assert_eq!(
+                        (id, uuid),
+                        (before + 2, made_from(seeds[1]).0),
+                        "{dependent}"
+                    );
+                }
+            });
+        });
+    }
+
     fn resting_sand(state: BlockStateId, at: Vec3) -> FallingBlock {
         let mut block = FallingBlock {
             size_answer: None,

@@ -201,18 +201,13 @@ impl NewMob {
 
     /// The mob a spawner's fresh spawn creates before its checks, drawing exactly what `spawner::fresh_new_mob` draws, in its order.
     fn spawner_fresh(id: EntityId, kind: &Arc<MobType>, position: Vec3, yaw: f32) -> Self {
-        let mut base = EntityBase::new(
-            id,
-            kind.type_key,
-            sunrise_sim::save::random_uuid(),
-            position,
-            DEFAULT_MAX_AIR,
-        );
+        let (random, uuid) = sunrise_sim::mobs::living_random();
+        let mut base = EntityBase::new(id, kind.type_key, uuid, position, DEFAULT_MAX_AIR);
         base.yaw = yaw;
-        let mob = Mob::new(Arc::clone(kind), yaw);
+        let mob = Mob::with_random(Arc::clone(kind), yaw, random);
         Self {
             base,
-            cold: ColdBase::new(),
+            cold: ColdBase::with_random(EntityRandom::own(mob.random.clone())),
             synced: MobSyncedWork::for_mob(&mob, None),
             mob,
             rides: Vec::new(),
@@ -4581,6 +4576,77 @@ mod tests {
                     // No `Size`: AbstractCubeMob.readAdditionalSaveData sets size 1, whose maximum
                     // health of 4 clamps the saved 5 (LivingEntity.setHealth).
                     assert_eq!(synced.health().to_bits(), 4.0_f32.to_bits());
+                }
+            });
+        });
+    }
+
+    /// Lends the position check, so the spawner's mob is made for the check.
+    struct HearsPositionCheck;
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for HearsPositionCheck {
+        fn mob_spawn_position_check(
+            &self,
+            _: &dyn mod_api::Host,
+            _: &mut mod_api::MobSpawnPositionCheckEvent<'_>,
+        ) {
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_spawners_mob_draws_its_uuid_from_its_own_random() {
+        use crate::game::native_entity_refs::tests::with_game_at;
+        use sunrise_level::chunk::block_entity::{CustomSpawnRules, Next};
+        use sunrise_level::random_source::{record_seeds, replay_seeds, unique_seed};
+        use sunrise_sim::mobs::spawner::{SpawnData, SpawnDataExt, Spawner};
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            game.with_turn(|game, lp| {
+                spawn_check_world(game, lp, Vec3::new(0.5, 70.0, 0.5));
+                for (listened, z) in [(false, 2), (true, 12)] {
+                    let before = mob_keys(lp);
+                    lp.common.lv.world.random.get_mut().set_seed(7);
+                    let mut entity = Compound::default();
+                    entity.insert("id".into(), Tag::String("minecraft:cow".into()));
+                    let rules = CustomSpawnRules {
+                        block: (0, 15),
+                        sky: (0, 15),
+                    };
+                    let mut spawner = Spawner {
+                        spawn_delay: 0,
+                        spawn_count: 1,
+                        next: Some(Next::Own(SpawnData::new(entity, Some(rules), None))),
+                        ..Default::default()
+                    };
+                    let mut mods = Vec::new();
+                    if listened {
+                        mods.push(mod_api::ModEntry::new(
+                            "hears",
+                            Box::new(HearsPositionCheck),
+                        ));
+                    }
+                    let (seed, tape) = record_seeds(unique_seed);
+                    mod_platform::testing::with_mods(mods.into(), || {
+                        replay_seeds(tape.clone(), || {
+                            game.server_tick_spawner_of(lp, (2, 70, z), &mut spawner, None)
+                                .unwrap();
+                        });
+                    });
+                    assert!(
+                        tape.complete(),
+                        "one mob takes one seed, listened: {listened}"
+                    );
+                    let key = mob_keys(lp)
+                        .into_iter()
+                        .find(|key| !before.contains(key))
+                        .expect("the cow joined");
+                    let mut random = LegacyRandom::new(seed);
+                    assert_eq!(
+                        lp.common.lv.store.base(key).unwrap().uuid,
+                        sunrise_sim::save::insecure_uuid(&mut random),
+                        "listened: {listened}"
+                    );
                 }
             });
         });

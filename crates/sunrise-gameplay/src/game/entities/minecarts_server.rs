@@ -7,7 +7,7 @@ use sunrise_core::{
     geometry::{Aabb, Vec3, trig},
     mth,
     position::BlockPos,
-    random::{EntityRandom, RandomSource},
+    random::RandomSource,
 };
 use sunrise_game_data::scoreboard::pushable_by;
 use sunrise_gameplay_common::game::commands_common::Target;
