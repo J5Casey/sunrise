@@ -532,4 +532,85 @@ fn an_unwatched_clone_leaves_what_a_watched_one_does() {
     });
 }
 
+/// With `redstone_experiments` enabled, Java 26.3's `Level.updateNeighborsAt` calls
+/// `ExperimentalRedstoneUtils.initialOrientation`, drawing once (`nextInt(48)`) from the level
+/// random per cell regardless of block kind: once per destination cell for a plain `/clone`, and
+/// once per cleared source cell plus once per destination cell for `/clone ... move`.
+#[test]
+#[ignore = "daily"]
+fn a_clone_draws_for_redstone_experiments_on_plain_stone() {
+    use sunrise_core::random::RandomSource as _;
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.common.level.enabled_features = [
+        "minecraft:vanilla".to_owned(),
+        "minecraft:redstone_experiments".to_owned(),
+    ]
+    .into();
+    game.with_turn(|game, lp| {
+        load_chunk(game, lp, 0, 0);
+        assert!(game.run_command(lp, "scoreboard objectives add h236 dummy"));
+        assert!(game.run_command(lp, "fill 1 201 1 2 202 2 stone strict"));
+        for (command, draws) in [
+            ("clone 1 201 1 2 202 2 8 201 8", 8),
+            ("clone 1 201 1 2 202 2 8 205 8 replace move", 16),
+        ] {
+            lp.common.lv.world.random.get_mut().set_seed(173);
+            let mut expected = lp.common.lv.world.random.get().clone();
+            for _ in 0..draws {
+                expected.next_int_bound(48).unwrap();
+            }
+            assert_eq!(
+                cloned(game, lp, command),
+                (true, Some("Successfully cloned 8 block(s)".to_owned()), 8),
+                "{command}"
+            );
+            assert_eq!(
+                lp.common.lv.world.random.get().state(),
+                expected.state(),
+                "{command}: expected {draws} initialOrientation draws"
+            );
+        }
+    });
+}
+
+/// With `redstone_experiments` off, plain stone `/clone` and `/clone ... move` take the fast path
+/// (one write per cell) and leave the level random untouched, matching Java 26.3.
+#[test]
+#[ignore = "daily"]
+fn a_clone_fast_path_keeps_level_random_when_redstone_experiments_is_off() {
+    use sunrise_core::random::RandomSource as _;
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    assert!(!game.common.level.enabled_features.redstone_experiments());
+    game.with_turn(|game, lp| {
+        load_chunk(game, lp, 0, 0);
+        assert!(game.run_command(lp, "scoreboard objectives add h236 dummy"));
+        assert!(game.run_command(lp, "fill 1 201 1 2 202 2 stone strict"));
+        for (command, fast_writes) in [
+            ("clone 1 201 1 2 202 2 8 201 8", 8),
+            ("clone 1 201 1 2 202 2 8 205 8 replace move", 16),
+        ] {
+            lp.common.lv.world.random.get_mut().set_seed(173);
+            let expected = lp.common.lv.world.random.get().state();
+            let before_rev = lp.common.lv.world.revision;
+            assert_eq!(
+                cloned(game, lp, command),
+                (true, Some("Successfully cloned 8 block(s)".to_owned()), 8),
+                "{command}"
+            );
+            assert_eq!(
+                lp.common.lv.world.random.get().state(),
+                expected,
+                "{command}: level random must stay unchanged"
+            );
+            assert_eq!(
+                lp.common.lv.world.revision - before_rev,
+                fast_writes,
+                "{command}: fast path writes each cell once"
+            );
+        }
+    });
+}
+
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

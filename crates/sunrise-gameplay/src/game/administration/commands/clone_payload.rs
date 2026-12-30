@@ -199,6 +199,9 @@ impl crate::game::ServerGame<'_> {
     ) -> R<bool> {
         let barrier = self.clone_barrier()?;
         Ok(self.with_level(lp, |b, level, _| {
+            if level.redstone_experiments() {
+                return false;
+            }
             let mut known = FxHashMap::from_iter([(barrier, b.only_stored(level, barrier))]); // LOOKUP
             let mut only_stored =
                 |state| *(known.entry(state)).or_insert_with(|| b.only_stored(level, state));
