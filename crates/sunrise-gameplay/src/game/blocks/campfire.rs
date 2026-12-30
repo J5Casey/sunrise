@@ -204,10 +204,11 @@ use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
 mod tests {
     use super::*;
     use crate::game::native_entity_refs::tests::{
-        prepare_entity_ticking_neighborhood, with_resident_game,
+        prepare_entity_ticking_neighborhood, with_game_at,
     };
     use sunrise_core::{
         position::ChunkPos,
+        prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS},
         ticks::{TickArea, TickTypeId},
     };
     use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
@@ -215,7 +216,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn campfire_progress_and_completion_wake_a_comparator() {
-        with_resident_game(|game| {
+        let root = crate::prepared_test_root::prepared_root(&[SERVER_INPUTS, WORLDGEN_INPUTS]);
+        with_game_at(root, |game| {
             game.with_turn(|game, lp| {
                 game.set_allow_commands(true);
                 game.build_registries();
