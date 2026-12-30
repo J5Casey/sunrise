@@ -1343,15 +1343,17 @@ impl LevelAccess for GameLevel<'_> {
     }
     #[inline]
     fn send_block_updated(&mut self, pos: BlockPos) {
-        if (self.client_side || self.tickets.block_ticking(pos.x >> 4, pos.z >> 4))
+        // `Level.setBlock` and `ChunkHolder.blockChanged` go by the chunk's own status, whatever the
+        // simulation distance.
+        let ticking = self.tickets.loaded_ticking(pos.x >> 4, pos.z >> 4);
+        if (self.client_side || ticking)
             && let Some(log) = &mut self.world.block_log
         {
             log.push((pos.x, pos.y, pos.z));
             self.world.pend_block_change((pos.x, pos.y, pos.z));
         }
-        // Vanilla's full chunk status, not the stricter simulation-ticket gate
-        // used by the existing network log above. Independent of log presence.
-        if !self.client_side && self.tickets.loaded_ticking(pos.x >> 4, pos.z >> 4) {
+        // Independent of log presence.
+        if !self.client_side && ticking {
             self.world.path_type_block_updated(pos);
         }
     }
