@@ -126,27 +126,32 @@ pub type MenuDataJournal = BTreeMap<(u32, u64, usize), i32>;
 /// Each composter port's transactional random stream, by chunk and position.
 pub type ComposterRandoms = FxHashMap<(i32, i32), FxHashMap<Pos, LevelRandom>>;
 
-static SAVE_GATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Whether no save gate is held, so a save sees no tentative storage.
-pub fn save_gate_settled() -> bool {
-    SAVE_GATES.load(std::sync::atomic::Ordering::Acquire) == 0
+thread_local! {
+    /// The save gates held on this thread. The client and the integrated server each run on their
+    /// own thread of one process, so neither's transactions hold back the other's saves.
+    static SAVE_GATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Holds saves back while storage it guards may be tentative; dropping it lets them run.
+/// Whether this thread's game holds no save gate, so its save sees no tentative storage.
+pub fn save_gate_settled() -> bool {
+    SAVE_GATES.get() == 0
+}
+
+/// Holds this thread's saves back while storage it guards may be tentative; dropping it lets them
+/// run. It cannot leave the thread that entered it.
 #[derive(Debug)]
-pub struct SaveGateLease(());
+pub struct SaveGateLease(std::marker::PhantomData<*const ()>);
 
 impl SaveGateLease {
     pub fn enter() -> Self {
-        SAVE_GATES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        Self(())
+        SAVE_GATES.set(SAVE_GATES.get() + 1);
+        Self(std::marker::PhantomData)
     }
 }
 
 impl Drop for SaveGateLease {
     fn drop(&mut self) {
-        SAVE_GATES.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        SAVE_GATES.set(SAVE_GATES.get() - 1);
     }
 }
 
