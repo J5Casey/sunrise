@@ -2636,7 +2636,9 @@ impl crate::game::ServerGame<'_> {
         }
         let position = self.ticked_position(lp, key, id);
         let bounds = c.bounds_at(position);
-        let mut velocity = cart_velocity(lp, key);
+        // The splash uses motion before the current pushes the cart.
+        let splash_velocity = cart_velocity(lp, key);
+        let mut velocity = splash_velocity;
         let (water, lava, _) = sunrise_sim::entities::update_entity_fluids(
             bounds,
             position,
@@ -2653,7 +2655,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(random) = lp.common.lv.store.random_mut(key) {
                 sunrise_sim::entities::water_splash_effect(
                     position,
-                    velocity,
+                    splash_velocity,
                     sunrise_gameplay_common::game::minecarts::WIDTH as f32,
                     random,
                     &mut |effect| {

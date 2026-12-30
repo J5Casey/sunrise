@@ -264,12 +264,14 @@ impl ClientGame<'_> {
             return;
         };
         let bounds = c.bounds_at(at);
-        let mut velocity = self
+        // The splash uses motion before the current pushes the cart.
+        let splash_velocity = self
             .client
             .replica_store
             .view()
             .base(key)
             .map_or(Vec3::ZERO, |base| base.velocity);
+        let mut velocity = splash_velocity;
         let (water, lava, _) = sunrise_sim::entities::update_entity_fluids(
             bounds,
             at,
@@ -286,7 +288,7 @@ impl ClientGame<'_> {
             let mut effects = Vec::new();
             sunrise_sim::entities::water_splash_effect(
                 at,
-                velocity,
+                splash_velocity,
                 WIDTH as f32,
                 random,
                 &mut |effect| effects.push(effect),
