@@ -644,13 +644,19 @@ mod tests {
         with_adult_in_sight(&adult, |w| {
             assert!(follows_adult(&mut baby, w, adult.base.id.get()));
             super::super::animal_brain::mem(&mut baby)
-                .walk_target
-                .clear();
-            super::super::animal_brain::mem(&mut baby)
                 .danger_detected_recently
                 .set_ttl(true, 300);
-            set_state(&mut baby, SCARED);
+            roll_up(
+                &mut baby.mob,
+                &mut baby.base,
+                baby.synced.read(),
+                &mut Vec::new(),
+            );
+            // Switch activities, then discard any target chosen on the final idle tick.
             run_brain(&mut baby, w, 1, |_| {});
+            super::super::animal_brain::mem(&mut baby)
+                .walk_target
+                .clear();
             assert!(
                 !follows_adult(&mut baby, w, adult.base.id.get()),
                 "not as a ball"
