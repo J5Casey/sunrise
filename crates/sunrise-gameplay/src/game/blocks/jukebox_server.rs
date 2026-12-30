@@ -438,10 +438,16 @@ use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
 
 #[cfg(test)]
 mod tests {
-    use crate::game::native_entity_refs::tests::with_resident_game;
+    use crate::game::native_entity_refs::tests::{
+        prepare_entity_ticking_neighborhood, with_game_at,
+    };
     use mod_api::{BlockEdit, BlockRun, Hooks, ModEntry, VanillaGameEventEvent};
     use mod_platform::testing::with_mods;
     use std::sync::{Arc, Mutex};
+    use sunrise_core::{
+        position::ChunkPos,
+        prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS},
+    };
     use sunrise_gameplay_common::game::api_values::{TryIntoApi, TryIntoEngine};
     use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
     use sunrise_world::registry::BlockStateId;
@@ -472,9 +478,11 @@ mod tests {
 
         let heard = Stops::default();
         let mods = vec![ModEntry::new("heard", Box::new(Heard(heard.clone())))].into();
+        let root = crate::prepared_test_root::prepared_root(&[SERVER_INPUTS, WORLDGEN_INPUTS]);
         with_mods(mods, || {
-            with_resident_game(|game| {
+            with_game_at(root, |game| {
                 game.with_turn(|game, lp| {
+                    prepare_entity_ticking_neighborhood(game, lp, ChunkPos::new(0, 0));
                     game.set_allow_commands(true);
                     game.build_registries();
                     for (x, command) in [
