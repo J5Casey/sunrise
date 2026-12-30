@@ -6080,8 +6080,11 @@ impl Mob {
 
 /// The server bodies of the mob `onSyncedDataUpdated` overrides the generated `on_set` lists name.
 pub mod server_effects {
-    use super::{Mob, camel, finalize, frog, sniffer, warden};
-    use crate::store::{column::SlotColumn, entity_store::ServerEdit, occupant::ServerOccupant};
+    use super::{Mob, armadillo, camel, finalize, frog, sniffer, warden};
+    use crate::store::{
+        classes_generated::ArmadilloC, column::SlotColumn, entity_store::ServerEdit,
+        occupant::ServerOccupant,
+    };
 
     type Mobs = SlotColumn<Mob>;
 
@@ -6111,12 +6114,18 @@ pub mod server_effects {
 
     /// `Armadillo.onSyncedDataUpdated(ARMADILLO_STATE)`: the new state starts its count at zero.
     pub fn armadillo_reset_state_ticks(
-        _edit: &mut ServerEdit<'_>,
+        edit: &mut ServerEdit<'_>,
         mobs: &mut Mobs,
         at: ServerOccupant,
     ) {
-        if let Some(mob) = row(mobs, at) {
-            mob.extra.armadillo.in_state_ticks = 0;
+        if let Some(mob) = row(mobs, at)
+            && let Some(mut synced) = edit.synced(at)
+            && let Some(view) = synced.view::<ArmadilloC>()
+        {
+            let state = view.get(ArmadilloC::ARMADILLO_STATE).0;
+            if let Ok(state) = u8::try_from(state) {
+                armadillo::set_state(mob, state);
+            }
         }
     }
 

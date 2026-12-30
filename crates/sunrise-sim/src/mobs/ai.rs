@@ -3270,7 +3270,8 @@ fn finish_server_ai_step_from(
         || m.species() == Species::HappyGhast && m.is_baby()
         || m.species() == Species::CopperGolem
         || m.species() == Species::Axolotl
-        || m.species() == Species::Tadpole;
+        || m.species() == Species::Tadpole
+        || m.species() == Species::Armadillo;
     if stage.is_none() {
         // The bee's navigation waits while it pollinates.
         if !frozen && !super::bee::pollinating(m) {
@@ -3436,7 +3437,6 @@ fn custom_server_ai_step(m: &mut Mob, cx: &mut Cx) {
         Species::Cat | Species::Ocelot => super::tame::feline_server_ai_step(m, cx.synced),
         // Armadillo.customServerAiStep: the brain and its activity, then the scute.
         Species::Armadillo => {
-            super::armadillo::server_ai_step(m, cx);
             armadillo_server_ai_step(m, cx.base, cx.synced.read(), cx.w.mob_drops, cx.events);
         }
         Species::Sheep => {}
