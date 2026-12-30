@@ -5065,8 +5065,8 @@ mod tests {
         });
     }
 
-    /// A site vanilla makes without `finalizeSpawn` (an infested block's silverfish) is not
-    /// told; one it finalizes is.
+    /// A `Plain` site, which vanilla makes without `finalizeSpawn`, is not told; one it
+    /// finalizes is.
     #[test]
     #[ignore = "daily"]
     fn finalize_spawn_is_told_only_where_vanilla_finalizes() {
