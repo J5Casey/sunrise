@@ -14,6 +14,9 @@ pub(in crate::game) struct Prediction {
     /// The generation of the server's block entity, under the predicted block or in `removed_entity`.
     pub(in crate::game) entity: Option<u64>,
     pub(in crate::game) removed_entity: Option<Box<RemovedEntity>>,
+    /// The generation of the block entity a column packet put here while `state` was another
+    /// block: the server's, until a block update says what is there now.
+    pub(in crate::game) column_entity: Option<u64>,
     pub(in crate::game) group: Option<ReceivedGroup>,
     /// Each pending use's latest write here, by sequence; the highest shows.
     pub(in crate::game) writes: Vec<(i32, BlockStateId)>,

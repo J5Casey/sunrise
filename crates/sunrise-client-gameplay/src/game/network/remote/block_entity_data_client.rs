@@ -48,6 +48,12 @@ impl crate::game::ClientGame<'_> {
         let Tag::Compound(fields) = tag else {
             return;
         };
+        // `LevelChunk.replaceWithPacketData`: a column's data goes into the block entity made with
+        // it, whatever a prediction there still holds from before.
+        if source == BlockEntityDataSource::Chunk {
+            self.load_live_entity_data(lp, pos, name, source, fields);
+            return;
+        }
         let live = self.shows_server_entity(lp, pos)
             && self.load_live_entity_data(lp, pos, name, source, fields);
         let kept = self.load_retained_entity_data(pos, name, source, fields);
@@ -64,6 +70,7 @@ impl crate::game::ClientGame<'_> {
         let live = world.block_entities.generation(&(pos[0], pos[1], pos[2]));
         let behaviours = self.common.res.behaviours();
         live == p.entity
+            || (live.is_some() && live == p.column_entity)
             || behaviours.block(world.block(pos[0], pos[1], pos[2])) == behaviours.block(p.state)
     }
     /// Loads `fields` into the block entity at `pos` and says whether one of the packet's type is there.

@@ -206,6 +206,7 @@ impl crate::game::ClientGame<'_> {
                     player_pos: here,
                     entity,
                     removed_entity: None,
+                    column_entity: None,
                     group: None,
                     writes: Vec::new(),
                     entity_data: Vec::new(),
@@ -246,8 +247,8 @@ impl crate::game::ClientGame<'_> {
         }
     }
 
-    /// A column packet just replaced column `(x, z)`: its block entities are newer than what the
-    /// predictions there hold, so where it shows the server's block none of that comes back.
+    /// A column packet just replaced column `(x, z)` with its block entities, data and all: what
+    /// the predictions there hold is older, and none of it comes back.
     pub(in crate::game::client_side) fn adopt_column_entities(
         &mut self,
         lp: &mut crate::game::ClientTurn,
@@ -264,12 +265,15 @@ impl crate::game::ClientGame<'_> {
                 continue;
             }
             p.entity_data.clear();
-            if behaviours.block(world.block(px, py, pz)) != behaviours.block(p.state) {
-                continue;
-            }
-            p.entity = world.block_entities.generation(&(px, py, pz));
+            let shown = world.block(px, py, pz);
+            let live = world.block_entities.generation(&(px, py, pz));
+            // The block update that tells the prediction of the column's block may still come.
+            let older = behaviours.block(p.state) != behaviours.block(shown);
+            (p.entity, p.column_entity) = if older { (None, live) } else { (live, None) };
             // The server sends no synced attachment again with a column.
-            if let Some(attachments) = p.removed_entity.take().and_then(|r| r.attachments) {
+            if let Some(attachments) = p.removed_entity.take().and_then(|r| r.attachments)
+                && behaviours.keeps_block_entity(p.state, shown)
+            {
                 let holder = Holder::BlockEntity(pos);
                 r.attachments.entry(holder).or_insert(attachments);
                 bound.push(holder);
@@ -308,6 +312,7 @@ impl crate::game::ClientGame<'_> {
                 p.entity_data.clear();
             }
             p.state = state;
+            p.column_entity = None;
             if group.is_some() {
                 p.group = group;
             }
@@ -433,6 +438,8 @@ impl crate::game::ClientGame<'_> {
             // A cell that went to another block and back holds a new entity; the saved one returns.
             let entity = match prediction.removed_entity {
                 Some(removed) => EntityWrite::Restore(removed),
+                // `LevelChunk.setBlockState` over what the column put here.
+                None if live.is_some() && live == prediction.column_entity => EntityWrite::Sync,
                 None if behaviours.block(shown) == behaviours.block(state) => EntityWrite::Sync,
                 None if live.is_some() && live == prediction.entity => EntityWrite::Hold,
                 None => EntityWrite::Renew,
