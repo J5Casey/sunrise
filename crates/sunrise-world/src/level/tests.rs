@@ -1402,6 +1402,36 @@ fn sand_falls_and_concrete_solidifies() {
 
 #[test]
 #[ignore = "daily"]
+fn falling_waterloggable_blocks_only_accept_still_water() {
+    let mut w = world!();
+    w.floor(0, 4, "stone");
+    for (x, block, water_level, expected) in [
+        (0, "scaffolding", "0", "true"),
+        (1, "scaffolding", "1", "false"),
+        (2, "oak_slab", "0", "true"),
+        (3, "oak_slab", "1", "false"),
+    ] {
+        let pos = BlockPos::new(x, 1, 0);
+        let water = w.id("water", &[("level", water_level)]);
+        w.put(pos, water);
+        let carried = w.id(block, &[]);
+        let landing = w
+            .b()
+            .falling_block_landed(&mut w.level, &mut w.ticks, pos, carried, false);
+        assert!(
+            matches!(landing, falling::Landing::Placed(_)),
+            "{block}: {landing:?}"
+        );
+        assert_eq!(
+            w.prop(pos, "waterlogged"),
+            expected,
+            "{block}, water level {water_level}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "daily"]
 fn water_keeps_spreading_over_waterlogged_scaffolding() {
     // `FlowingFluid.canPassThroughWall` reads `getCollisionShape(level, pos)`,
     // where scaffolding is the stable shape: a full top face, so the water above
