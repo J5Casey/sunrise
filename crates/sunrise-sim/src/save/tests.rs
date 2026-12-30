@@ -1016,6 +1016,36 @@ fn nether_and_end_chunks_save_with_their_own_height() {
     assert_eq!(number(overworld.tag.get("yPos")), Some(-4));
 }
 
+/// The expected orders of `ChunkAccess.getBlockEntitiesPos` are a JVM's.
+#[test]
+fn a_saved_chunks_block_entities_are_written_in_java_order() {
+    use crate::containers::BlockEntity;
+    let orders: [((i32, i32), &[(i32, i32, i32)]); 3] = [
+        ((0, 0), &[(1, 65, 0), (0, 65, 0)]),
+        ((1, 0), &[(20, 64, 4), (20, 80, 4), (20, 96, 4)]),
+        (
+            (-1, -1),
+            &[(-7, 3, -9), (-1, -60, -1), (-16, 70, -16), (-2, 319, -3)],
+        ),
+    ];
+    let entities: HashMap<_, _> = orders
+        .iter()
+        .flat_map(|(_, order)| order.iter().map(|p| (*p, BlockEntity::Chest(vec![]))))
+        .collect();
+    let chunks = orders.map(|((x, z), _)| Arc::new(Chunk::empty(x, z)));
+    let written = |chunks: &[Arc<Chunk>]| -> Vec<Vec<_>> {
+        chunks_with_block_entities(chunks, &entities, &HashMap::<_, Tag>::new())
+            .iter()
+            .map(|chunk| chunk.block_entities.iter().map(|(p, _)| *p).collect())
+            .collect()
+    };
+    let together = written(&chunks);
+    for (i, (_, expected)) in orders.iter().enumerate() {
+        assert_eq!(together[i], *expected);
+        assert_eq!(written(&chunks[i..=i]), [expected.to_vec()], "alone");
+    }
+}
+
 #[test]
 fn save_batch_preserves_order_coordinates_and_ownership() {
     use crate::containers::BlockEntity;
@@ -1058,18 +1088,22 @@ fn save_batch_preserves_order_coordinates_and_ownership() {
         let actual = chunks_with_block_entities(input, &entities, &names);
         assert_eq!(actual.len(), input.len());
         for (c, original) in actual.iter().zip(input) {
-            let expected: Vec<_> = entities
+            let mut expected: Vec<_> = entities
                 .iter()
                 .filter(|(p, _)| (p.0 >> 4, p.2 >> 4) == (c.x, c.z))
                 .map(|(p, e)| (*p, e.clone()))
                 .collect();
+            let mut saved = c.block_entities.clone();
+            for entries in [&mut expected, &mut saved] {
+                entries.sort_by_key(|(p, _)| *p);
+            }
             let expected_names: Vec<_> = names
                 .iter()
                 .filter(|(p, _)| (p.0 >> 4, p.2 >> 4) == (c.x, c.z))
                 .map(|(p, n)| (*p, n.clone()))
                 .collect();
             assert_eq!((c.x, c.z), (original.x, original.z));
-            assert_eq!(encode(&c.block_entities), encode(&expected));
+            assert_eq!(encode(&saved), encode(&expected));
             assert_eq!(c.block_names, expected_names);
             assert!(Arc::ptr_eq(&c.sections[0], &original.sections[0]));
             if let Some(saved) = &original.saved {

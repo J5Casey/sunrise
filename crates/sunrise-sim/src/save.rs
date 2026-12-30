@@ -98,8 +98,8 @@ mod record;
 use record::{Encoding, Record};
 
 /// Snapshot live block entities and custom names for a save batch without
-/// mutating the world. Each map is visited once, retaining its iteration order
-/// within each chunk (including repeated chunk coordinates in the input).
+/// mutating the world. Each map is visited once, and each chunk's entities are put in the
+/// order Java saves them (including repeated chunk coordinates in the input).
 /// An empty batch skips both maps; one chunk uses the direct filter path.
 pub fn chunks_with_block_entities<'a, E: std::hash::BuildHasher, N: std::hash::BuildHasher>(
     chunks: impl IntoIterator<Item = &'a Arc<Chunk>>,
@@ -122,6 +122,7 @@ pub fn chunks_with_block_entities<'a, E: std::hash::BuildHasher, N: std::hash::B
             .filter(|(p, _)| p.0 >> 4 == c.x && p.2 >> 4 == c.z)
             .map(|(p, n)| (*p, n.clone()))
             .collect();
+        put_in_save_order(&mut c);
         return vec![c];
     }
     // Index only requested chunks, borrowing their entries so unsaved entities
@@ -148,9 +149,29 @@ pub fn chunks_with_block_entities<'a, E: std::hash::BuildHasher, N: std::hash::B
             let (entities, names) = &grouped[&(c.x, c.z)];
             c.block_entities = entities.iter().map(|(p, e)| (**p, (*e).clone())).collect();
             c.block_names = names.iter().map(|(p, n)| (**p, (*n).clone())).collect();
+            put_in_save_order(&mut c);
             c
         })
         .collect()
+}
+
+/// The entities the chunk was read with entered its map first, in the order the save lists them.
+fn put_in_save_order(chunk: &mut Chunk) {
+    if chunk.block_entities.len() < 2 {
+        return;
+    }
+    let mut here: Vec<_> = chunk.block_entities.iter().map(|(p, _)| *p).collect();
+    here.sort_unstable();
+    let read = chunk
+        .saved
+        .iter()
+        .flat_map(|saved| &saved.block_entity_sources);
+    let mut put: Vec<_> = read.map(|(p, _)| *p).collect();
+    put.retain(|p| here.binary_search(p).is_ok());
+    put.extend(here);
+    let order = sunrise_level::block_entities::chunk_save_order(put);
+    let rank: FxHashMap<_, usize> = order.into_iter().zip(0..).collect(); // LOOKUP
+    chunk.block_entities.sort_by_cached_key(|(p, _)| rank[p]);
 }
 
 use sunrise_game_data::nbt_value::string;
