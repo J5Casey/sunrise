@@ -561,6 +561,12 @@ fn a_registrations_own_id_is_checked_against_the_repository() {
             assert_eq!(refused(kind, id), None, "{id:?}");
         }
     }
+    // The layer of the native mods' own data files is no pack another may stand in for.
+    let contributed = sunrise_world::worldgen::overrides::CONTRIBUTED_PACK;
+    assert_eq!(
+        refused(PackType::ServerData, contributed),
+        Some(PackFinderError::Duplicate)
+    );
     // The game's other packs each have their id in one repository only.
     for (id, kind, other) in [
         (

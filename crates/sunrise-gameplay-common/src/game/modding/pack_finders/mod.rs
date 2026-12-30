@@ -42,8 +42,7 @@ fn repository_id(entry: &PackRegistration) -> Result<String, PackFinderError> {
     let Some(id) = &entry.id else {
         return Ok(format!("mod/{}", entry.location));
     };
-    // `file/` and `server/` ids mark the player's and downloaded packs, which are selected and
-    // saved by rules of their own.
+    // The player's (`file/`) and downloaded (`server/`) packs are selected and saved differently.
     if id.is_empty()
         || id.contains(char::is_control)
         || id.starts_with("file/")
@@ -58,6 +57,7 @@ fn repository_id(entry: &PackRegistration) -> Result<String, PackFinderError> {
             "minecart_improvements",
             "redstone_experiments",
             "trade_rebalance",
+            sunrise_world::worldgen::overrides::CONTRIBUTED_PACK,
         ],
         _ => &[],
     };
