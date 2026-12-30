@@ -82,7 +82,6 @@ fn tick(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
     game.begin_level_entity_walk(lp);
     game.server.ticked_entities_through = u32::MAX;
     game.tick_entities_walk(lp, true).unwrap();
-    game.find_entity_portals(lp);
 }
 
 fn no_physics(lp: &ServerTurn, item: EntityKey) -> bool {

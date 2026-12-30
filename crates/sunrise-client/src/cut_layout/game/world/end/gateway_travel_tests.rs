@@ -2,7 +2,10 @@
 //! ticks: every entity that may use a portal leaves through an End gateway, in
 //! the End and in any other level where the gateway has an exit.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU32, Ordering},
+};
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay::game::ServerGame;
 use sunrise_gameplay::game::native_entity_refs::tests::with_game;
@@ -30,10 +33,7 @@ const TRAVELLERS: [(&str, &str); 13] = [
     ("fireball", ""),
     ("wind_charge", ""),
     ("tnt", "fuse:80s"),
-    (
-        "falling_block",
-        r#"BlockState:{Name:"minecraft:sand"},Time:1"#,
-    ),
+    ("falling_block", r#"BlockState:"minecraft:sand",Time:1"#),
 ];
 
 fn in_level(dim: Dim, test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn)) {
@@ -321,4 +321,230 @@ fn projectiles_travel_in_the_order_they_joined_the_level() {
         let travellers: Vec<_> = waiting.iter().map(|arrival| arrival.traveller).collect();
         assert_eq!(travellers, [1, 2, 3].map(|uuid| entity(lp, uuid).id.get()));
     });
+}
+
+/// A gateway at `x` `y` 0 that leads exactly to `x` `exit` -10.
+fn gateway_at(game: &mut ServerGame<'_>, lp: &mut ServerTurn, x: i32, y: i32, exit: i32) {
+    run(
+        game,
+        lp,
+        &format!(
+            "setblock {x} {y} 0 minecraft:end_gateway{{Age:300L,ExactTeleport:1b,exit_portal:[I;{x},{exit},-10]}}"
+        ),
+    );
+}
+
+const FALLING_SAND: &str = r#"BlockState:"minecraft:sand",Time:1"#;
+
+/// A falling block meets the gateway in its own tick, as every other entity does: one that joined
+/// before it has already shut the gateway.
+#[test]
+#[ignore = "daily"]
+fn a_falling_block_finds_the_gateway_shut_by_an_entity_that_joined_before_it() {
+    in_level(Dim::End, |game, lp| {
+        let earlier = [
+            (
+                "item",
+                r#"Item:{id:"minecraft:coal",count:9},PickupDelay:0s"#,
+            ),
+            ("pig", "NoAI:1b"),
+            ("ender_pearl", ""),
+            ("oak_boat", ""),
+        ];
+        let rows = || {
+            (0..)
+                .zip(earlier)
+                .map(|(i, (kind, fields))| (2 * i + 1, 100 + 10 * i, kind, fields))
+        };
+        for (uuid, y, kind, fields) in rows() {
+            gateway(game, lp, y, y - 50);
+            summon(game, lp, uuid, kind, f64::from(y) + 0.2, fields);
+            summon(
+                game,
+                lp,
+                uuid + 1,
+                "falling_block",
+                f64::from(y) + 0.2,
+                FALLING_SAND,
+            );
+        }
+        tick(game, lp, 2);
+        for (uuid, y, kind, _) in rows() {
+            assert_eq!(entity(lp, uuid).position().z, -9.5, "the {kind}");
+            let sand = entity(lp, uuid + 1).position();
+            assert_eq!(
+                sand,
+                Vec3::new(4.5, f64::from(y) + 0.2, 0.5),
+                "beside the {kind}"
+            );
+        }
+    });
+}
+
+/// `Entity.checkInsideBlocks` asks every gateway a move meets: one that cools down takes nobody,
+/// and an open one after it still does.
+#[test]
+#[ignore = "daily"]
+fn an_open_gateway_takes_an_entity_that_also_touches_a_cooling_one() {
+    in_level(Dim::End, |game, lp| {
+        for (uuid, y, kind, fields) in [
+            (1, 200, "oak_boat", ""),
+            (2, 240, "falling_block", FALLING_SAND),
+        ] {
+            gateway_at(game, lp, 4, y, y - 50);
+            gateway_at(game, lp, 5, y, y - 70);
+            summon(game, lp, uuid + 10, "snowball", f64::from(y) + 0.2, "");
+            tick(game, lp, 2);
+            assert_eq!(entity(lp, uuid + 10).position().z, -9.5);
+            run(
+                game,
+                lp,
+                &format!(
+                    "summon minecraft:{kind} 5.0 {y}.2 0.5 {{UUID:[I;0,0,0,{uuid}],NoGravity:1b{}{fields}}}",
+                    if fields.is_empty() { "" } else { "," }
+                ),
+            );
+            tick(game, lp, 2);
+            let at = entity(lp, uuid).position();
+            assert_eq!(at, Vec3::new(5.5, f64::from(y - 70), -9.5), "{kind}");
+        }
+    });
+}
+
+fn block(game: &ServerGame<'_>, lp: &ServerTurn, [x, y, z]: [i32; 3]) -> String {
+    let state = lp.common.lv.world.block(x, y, z);
+    game.res.facts().get(state).name.to_string()
+}
+
+/// `FallingBlockEntity.tick` lands with the position `handlePortal` left it at: concrete powder
+/// sets in the water at the exit, and a block that hit the ground is placed there.
+#[test]
+#[ignore = "daily"]
+fn a_falling_block_lands_at_the_exit_in_the_tick_it_arrives() {
+    in_level(Dim::End, |game, lp| {
+        gateway(game, lp, 200, 150);
+        run(game, lp, "setblock 4 150 -10 minecraft:water");
+        let powder = r#"BlockState:"minecraft:white_concrete_powder",Time:1"#;
+        summon(game, lp, 1, "falling_block", 200.2, powder);
+
+        gateway(game, lp, 240, 180);
+        run(game, lp, "setblock 4 239 0 minecraft:end_stone");
+        run(game, lp, "setblock 4 179 -10 minecraft:end_stone");
+        let down = format!("Motion:[0.0d,-0.5d,0.0d],{FALLING_SAND}");
+        summon(game, lp, 2, "falling_block", 240.2, &down);
+
+        tick(game, lp, 1);
+        assert_eq!(block(game, lp, [4, 150, -10]), "minecraft:white_concrete");
+        assert_eq!(block(game, lp, [4, 180, -10]), "minecraft:sand");
+        assert_eq!(block(game, lp, [4, 240, 0]), "minecraft:end_gateway");
+        assert!(lp.common.lv.bodies.falling.iter().next().is_none());
+    });
+}
+
+/// `FallingBlockEntity.tick` clips a fast move against water sources, so concrete powder sets in
+/// the first one on its way.
+#[test]
+#[ignore = "daily"]
+fn fast_concrete_powder_sets_in_the_first_water_on_its_way() {
+    in_level(Dim::End, |game, lp| {
+        run(game, lp, "fill 4 199 0 4 201 0 minecraft:water");
+        let powder =
+            r#"BlockState:"minecraft:white_concrete_powder",Time:1,Motion:[0.0d,-3.0d,0.0d]"#;
+        summon(game, lp, 1, "falling_block", 203.2, powder);
+        tick(game, lp, 1);
+        let column = [199, 200, 201].map(|y| block(game, lp, [4, y, 0]));
+        assert_eq!(
+            column,
+            ["water", "water", "white_concrete"].map(|name| format!("minecraft:{name}"))
+        );
+        assert!(lp.common.lv.bodies.falling.iter().next().is_none());
+    });
+}
+
+/// The exit's chunk loads at once in Java, so a block that waits for it here must not go on
+/// falling, or land, on this side.
+#[test]
+#[ignore = "daily"]
+fn a_falling_block_holds_still_while_its_exit_loads() {
+    in_level(Dim::End, |game, lp| {
+        run(
+            game,
+            lp,
+            "setblock 4 200 0 minecraft:end_gateway{Age:300L,ExactTeleport:1b,exit_portal:[I;4000,100,4000]}",
+        );
+        let down = format!("Motion:[0.0d,-0.5d,0.0d],{FALLING_SAND}");
+        summon(game, lp, 1, "falling_block", 200.7, &down);
+        tick(game, lp, 5);
+        let sand = entity(lp, 1);
+        assert_eq!(sand.position(), Vec3::new(4.5, 200.2, 0.5));
+        assert_eq!(sand.velocity, Vec3::new(0.0, -0.5, 0.0));
+    });
+}
+
+/// Logs the entities whose travel it is asked for, and refuses the one `refused` names.
+struct Refuses {
+    refused: Arc<AtomicU32>,
+    asked: Arc<Mutex<Vec<u32>>>,
+}
+
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for Refuses {
+    fn entity_travel_to_dimension(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        e: &mut mod_api::EntityTravelToDimensionEvent,
+    ) -> mod_api::Flow {
+        let id = e.entity.id().get();
+        self.asked.lock().unwrap().push(id);
+        if id == self.refused.load(Ordering::Relaxed) {
+            mod_api::Flow::Cancel
+        } else {
+            mod_api::Flow::Continue
+        }
+    }
+}
+
+/// `Entity.teleportSameDimension` teleports each passenger, which asks for it: a refused one stays
+/// behind with its own passengers, and the vehicle goes on.
+#[test]
+#[ignore = "daily"]
+fn a_refused_passenger_stays_at_the_gateway_with_its_own_passengers() {
+    for (refused, asked_for) in [(2, vec![1, 2]), (3, vec![1, 2, 3])] {
+        let id = Arc::new(AtomicU32::new(0));
+        let asked: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let gate = Refuses {
+            refused: Arc::clone(&id),
+            asked: Arc::clone(&asked),
+        };
+        let mods = vec![mod_api::ModEntry::new("refuses", Box::new(gate))].into();
+        mod_platform::testing::with_mods(mods, || {
+            in_level(Dim::End, |game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                gateway(game, lp, 200, 150);
+                let riders = r#"Passengers:[{id:"minecraft:pig",UUID:[I;0,0,0,2],NoAI:1b,Passengers:[{id:"minecraft:chicken",UUID:[I;0,0,0,3],NoAI:1b}]}]"#;
+                summon(game, lp, 1, "minecart", 200.2, riders);
+                id.store(entity(lp, refused).id.get(), Ordering::Relaxed);
+                tick(game, lp, 2);
+                let ids: Vec<_> = asked_for
+                    .iter()
+                    .map(|&uuid| entity(lp, uuid).id.get())
+                    .collect();
+                assert_eq!(*asked.lock().unwrap(), ids, "{refused} refused");
+                let vehicle = |uuid| {
+                    let at = ServerOccupant::Entity(entity(lp, uuid).key());
+                    lp.common.lv.store.riding().vehicle_of(at)
+                };
+                let on = |uuid| Some(ServerOccupant::Entity(entity(lp, uuid).key()));
+                assert_eq!(entity(lp, 1).position().z, -9.5);
+                if refused == 2 {
+                    assert_eq!((vehicle(2), vehicle(3)), (None, on(2)));
+                    assert!(entity(lp, 2).position().z > 0.0);
+                } else {
+                    assert_eq!((vehicle(2), vehicle(3)), (on(1), None));
+                    assert!(entity(lp, 2).position().z < 0.0);
+                }
+                assert!(entity(lp, 3).position().z > 0.0);
+            });
+        });
+    }
 }

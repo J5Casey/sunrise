@@ -725,7 +725,7 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Whether `EntityTravelToDimension` is asked at all: only a server asks, and only when a mod listens.
-    fn travel_asked(&self) -> bool {
+    pub(in crate::game::server_side) fn travel_asked(&self) -> bool {
         self.native_authoritative()
             && mod_api::__private::listened(mod_api::HookId::EntityTravelToDimension)
     }

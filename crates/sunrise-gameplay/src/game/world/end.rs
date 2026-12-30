@@ -4,7 +4,7 @@
 //! inactive until the dragon dies.
 use super::Dim;
 use super::server_travel::{TravelCause, gateway_stands};
-use crate::game::server_side::levels::LevelId;
+use crate::game::server_side::{actors::ActorRef, levels::LevelId};
 use mod_api::EntityId;
 use sunrise_core::{
     geometry::Vec3,
@@ -13,7 +13,6 @@ use sunrise_core::{
 };
 use sunrise_game_data::Result;
 use sunrise_gameplay_common::game::end_state::{END_SPAWN, EyeOfEnder, GatewayArrival, GatewayJob};
-use sunrise_gameplay_common::game::entity::Entity as _;
 use sunrise_gameplay_common::game::native_entity_refs_common::store_family;
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
@@ -23,11 +22,7 @@ use sunrise_sim::store::{
     base::RemovalReason, classes_generated::EyeOfEnderC, entity_store::SyncBits, family::Family,
     key::EntityKey, occupant::ServerOccupant,
 };
-use sunrise_sim::{
-    mobs::Who,
-    projectiles::ProjectileKind,
-    world_spawn::PlayerSpawnFinder,
-};
+use sunrise_sim::{mobs::Who, projectiles::ProjectileKind, world_spawn::PlayerSpawnFinder};
 
 /// The live key and family of entity `id` in the level in place.
 fn live_entity(
@@ -1050,8 +1045,11 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
     ) {
         for arrival in std::mem::take(&mut lp.lv.portal_states.gateway_arrivals) {
+            let id = arrival.traveller;
             if let Some(waiting) = self.arrive_through_gateway(lp, arrival) {
                 lp.lv.portal_states.gateway_arrivals.push(waiting);
+            } else if let Some((key, Some(Family::Falling))) = live_entity(lp, id) {
+                self.settle_falling_at_exit(lp, key);
             }
         }
     }
@@ -1088,6 +1086,8 @@ impl crate::game::ServerGame<'_> {
         };
         let key = chunk(at);
         let id = arrival.traveller;
+        let (key_here, _) = live_entity(lp, id)?;
+        self.leave_refused_passengers(lp, ServerOccupant::Entity(key_here));
         let entity = self.entity(lp, id)?;
         if let Some(pearl) = live_pearl(lp, id) {
             // A `TeleportTransition` with no motion, rotation 0 and nothing relative: it falls from the exit.
@@ -1125,6 +1125,47 @@ impl crate::game::ServerGame<'_> {
             self.place_portal_ticket(lp, level, key);
         }
         None
+    }
+
+    /// `Entity.teleport` asks each passenger, and then its own, before the vehicle moves: a refused one stays where it is, dismounted, with its own passengers.
+    fn leave_refused_passengers(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        vehicle: ServerOccupant,
+    ) {
+        if !self.travel_asked() {
+            return;
+        }
+        let dim = lp.common.lv.dim();
+        for rider in lp.common.lv.store.riding().passengers_of(vehicle).to_vec() {
+            if lp.common.lv.store.riding().vehicle_of(rider) != Some(vehicle) {
+                continue;
+            }
+            let (actor, allowed) = match rider {
+                ServerOccupant::Entity(key) => {
+                    let Some(id) = lp.common.lv.store.base(key).map(|base| base.id) else {
+                        continue;
+                    };
+                    let allowed = self.travel_veto(lp, id.get(), dim, TravelCause::EndGateway);
+                    (ActorRef::Entity(id), allowed)
+                }
+                ServerOccupant::Player(body) => {
+                    let guests = self.server.lan.as_ref().map(|host| &host.hub.guests);
+                    let conn = guests
+                        .and_then(|guests| guests.iter().find(|g| g.player == body.key))
+                        .map(|guest| guest.conn);
+                    let allowed = conn.is_none_or(|conn| {
+                        self.server_player_travel_allowed(lp, conn, dim, TravelCause::EndGateway)
+                    });
+                    (ActorRef::Player(body), allowed)
+                }
+            };
+            if allowed {
+                self.leave_refused_passengers(lp, rider);
+            } else if let Err(e) = self.stop_riding_actor(lp, actor, true) {
+                log::warn!("a refused passenger kept its seat: {e:?}");
+            }
+        }
     }
 
     /// The chunks the travellers waiting to arrive need, kept loaded.
@@ -1181,10 +1222,10 @@ use sunrise_gameplay_common::game::pick_ray::PickRayGameExt1 as _;
 #[cfg(test)]
 pub(in crate::game) mod tests {
     use super::*;
-    use sunrise_sim::end_gateway::GatewayContact;
     use sunrise_gameplay_common::game::SideGame as _;
     use sunrise_gameplay_common::game::end_state::{exact_teleport, flash_pose};
     use sunrise_level::containers::EndGateway;
+    use sunrise_sim::end_gateway::GatewayContact;
 
     #[test]
     fn a_new_exit_keeps_the_gateways_exact_teleport() {

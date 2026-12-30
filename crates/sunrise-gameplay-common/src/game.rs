@@ -865,8 +865,13 @@ pub enum FallStep {
     Gone,
     /// Gave up falling: drops itself as an item here.
     Dropped(Vec3),
-    /// Hit the ground in this block.
-    Landed([i32; 3]),
+    /// Hit the ground in this block, or water that sets it.
+    Landed {
+        pos: [i32; 3],
+        in_water: bool,
+    },
+    /// Went into the End gateway here: it leaves once its move is stored, and lands where that puts it.
+    Gateway(BlockPos),
 }
 /// A guest's right click comes as one packet per hand and part
 /// (`Minecraft.startUseItem`): `ServerGamePacketListenerImpl.handleUseItemOn`

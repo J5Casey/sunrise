@@ -1,6 +1,8 @@
 //! Falling block entities (`FallingBlockEntity.tick`): the move (`fall_step`), its landing's end (`finish_falling_step`) and the drop (`drop_falling_block`).
+use super::nether_portal::FallingExit;
 use super::*;
 use crate::game::deflect::with_flag;
+use sunrise_gameplay_common::game::collider_rays::ColliderRays;
 use sunrise_sim::store::{
     base::{BaseFlags, EntityBase, RemovalReason, SHARED_FLAG_ON_FIRE},
     classes_generated::{EntityC, FallingBlockEntityC},
@@ -10,6 +12,7 @@ use sunrise_sim::store::{
     key::EntityKey,
     occupant::ServerOccupant,
 };
+use sunrise_world::world_ray::{RayBlockMode, RayFluidMode};
 
 /// `FallingBlockEntity.teleport`'s `fromOrToEnd`: the source and destination differ and one is the End.
 fn crosses_end(source: Dim, destination: Dim) -> bool {
@@ -347,11 +350,11 @@ impl crate::game::ServerGame<'_> {
                 self.drop_falling_block(lp, owner.state, at);
                 None
             }
-            FallStep::Landed(pos) => {
+            FallStep::Landed { pos, in_water } => {
                 let _span = sunrise_level::spans::guard("falling_landing");
-                self.finish_falling_block(lp, key, owner, pos)
+                self.finish_falling_block(lp, key, owner, (pos, in_water))
             }
-            FallStep::Falling => unreachable!(),
+            FallStep::Falling | FallStep::Gateway(_) => unreachable!(),
         }
     }
 
@@ -375,7 +378,7 @@ impl crate::game::ServerGame<'_> {
         if self.common.res.facts().is_air(f.state) {
             return Ok(FallStep::Gone);
         }
-        if self.awaits_end_crossing(lp, root) {
+        if self.awaits_end_crossing(lp, root) || self.awaits_gateway_exit(lp, id) {
             return Ok(FallStep::Falling);
         }
         f.previous = from;
@@ -591,13 +594,16 @@ impl crate::game::ServerGame<'_> {
             return Ok(FallStep::Falling);
         }
         // FallingBlockEntity.tick handles its portal after the move's block effects; a crossing it records keeps the block falling in its level until the transfer drains.
-        let Some(destination) = self.falling_through_portal(lp, key, f) else {
-            return Ok(self.fall_landing(lp, f, velocity, next));
-        };
-        Ok(self.fall_crossing(lp, key, f, velocity, next, destination))
+        Ok(match self.falling_through_portal(lp, key, f) {
+            None => self.fall_landing(lp, f, velocity, next),
+            Some(FallingExit::Gateway(entry)) => FallStep::Gateway(entry),
+            Some(FallingExit::Level(destination)) => {
+                self.fall_crossing(lp, key, f, velocity, next, destination)
+            }
+        })
     }
 
-    /// `FallingBlockEntity.teleport`: a block that stays in its level ends its tick in the air; only a crossing into or out of the End keeps the source's landing tick (`forceTickAfterTeleportToDuplicate`), run on a copy so the traveller stays whole for the arrival copy.
+    /// `FallingBlockEntity.teleport` into another level: the block ends its tick in the air; only a crossing into or out of the End keeps the source's landing tick (`forceTickAfterTeleportToDuplicate`), run on a copy so the traveller stays whole for the arrival copy.
     fn fall_crossing(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -607,9 +613,7 @@ impl crate::game::ServerGame<'_> {
         next: Vec3,
         destination: Dim,
     ) -> FallStep {
-        if destination == lp.common.lv.dim() {
-            *velocity = sunrise_sim::entity_rules::scale_air_drag(*velocity);
-        } else if crosses_end(lp.common.lv.dim(), destination) {
+        if crosses_end(lp.common.lv.dim(), destination) {
             let (mut source, mut source_velocity) = (f.clone(), *velocity);
             let step = self.fall_landing(lp, &mut source, &mut source_velocity, next);
             if !matches!(step, FallStep::Falling) {
@@ -632,17 +636,92 @@ impl crate::game::ServerGame<'_> {
             .any(|p| p.root == root && crosses_end(source, p.plan.dim))
     }
 
+    /// Whether the falling block `id` waits for a gateway's exit to load: it holds still, and lands where the exit puts it.
+    pub(in crate::game) fn awaits_gateway_exit(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        id: u32,
+    ) -> bool {
+        let waiting = &lp.lv.portal_states.gateway_arrivals;
+        waiting.iter().any(|arrival| arrival.traveller == id)
+    }
+
+    /// The water that sets concrete powder: a source on a fast move's way to `to`, else its own block's.
+    fn falling_in_water(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        f: &FallingBlock,
+        velocity: Vec3,
+        to: Vec3,
+    ) -> Option<[i32; 3]> {
+        if !self.common.res.behaviours().is_concrete_powder(f.state) {
+            return None;
+        }
+        let in_water = |pos: &[i32; 3]| self.water_at(lp, (pos[0], pos[1], pos[2]));
+        let on_the_way = (velocity.length_squared() > 1.0)
+            .then(|| {
+                let world = &lp.common.lv.world;
+                let rays = ColliderRays {
+                    scene: collisions::SceneCollisions {
+                        world,
+                        binding: self.common.collision,
+                        subject: Some(collisions::PowderSnowSubject {
+                            fall_distance: f.fall_distance,
+                            falling_block: true,
+                            ..Default::default()
+                        }),
+                    },
+                    context: CollisionContext::for_entity(
+                        CollisionEntity {
+                            identity: EntityIdentity(0),
+                            kind: sunrise_world::collision_context::EntityContextKind::Other,
+                            y: to.y,
+                            descending: false,
+                            main_hand: None,
+                        },
+                        false,
+                    ),
+                    clip_data: None,
+                    report_unloaded: false,
+                };
+                let fluids = &self.common.res.motion().fluids;
+                let ray = sunrise_sim::motion::clip_world_with_fluids(
+                    rays,
+                    world,
+                    f.previous,
+                    to,
+                    RayBlockMode::Collider,
+                    RayFluidMode::SourceOnly,
+                    4096,
+                    || sunrise_sim::motion::FluidClip {
+                        states: fluids.states(),
+                        items: self.common.res.items(),
+                        shapes: &fluids.shapes,
+                    },
+                );
+                let hit = ray.ok().filter(|ray| !ray.miss)?.hit.block;
+                Some([hit.x, hit.y, hit.z])
+            })
+            .flatten();
+        let own = [to.x, to.y, to.z].map(|v| v.floor() as i32);
+        on_the_way
+            .filter(in_water)
+            .or_else(|| Some(own).filter(in_water))
+    }
+
     /// The rest of `FallingBlockEntity.tick` after its portal: the drop out of the world, the landing decision and the air drag.
-    fn fall_landing(
+    pub(in crate::game) fn fall_landing(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         f: &mut FallingBlock,
         velocity: &mut Vec3,
         next: Vec3,
     ) -> FallStep {
+        let water = self.falling_in_water(lp, f, *velocity, next);
         let y = next.y.floor() as i32;
         let outside = y <= lp.common.lv.world.bottom_y() || y >= lp.common.lv.world.top_y();
-        if !f.ground.on_ground && (f.age > 100 && outside || f.age > 600) {
+        let lands = f.ground.on_ground || water.is_some();
+        if !lands && (f.age > 100 && outside || f.age > 600) {
             let entity_drops = self
                 .common
                 .ui
@@ -654,17 +733,16 @@ impl crate::game::ServerGame<'_> {
                 FallStep::Gone
             };
         }
-        if f.ground.on_ground {
-            let pos = [
-                next.x.floor() as i32,
-                next.y.floor() as i32,
-                next.z.floor() as i32,
-            ];
+        if lands {
+            let pos = water.unwrap_or([next.x, next.y, next.z].map(|v| v.floor() as i32));
             // On the ground, before the landing decision.
             *velocity = velocity.multiply(Vec3::new(0.7, -0.5, 0.7));
             let at = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
             if &*self.common.res.facts().get(at).name != "minecraft:moving_piston" {
-                return FallStep::Landed(pos);
+                return FallStep::Landed {
+                    pos,
+                    in_water: water.is_some(),
+                };
             }
         }
         // Entity.scale(getAirDrag()): 0.98F, widened before it scales motion.

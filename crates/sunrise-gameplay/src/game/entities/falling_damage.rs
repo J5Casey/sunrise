@@ -201,7 +201,7 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
         block: FallingBlock,
-        pos: [i32; 3],
+        (pos, in_water): ([i32; 3], bool),
     ) -> Option<FallingBlock> {
         let position = lp.common.lv.store.base(key).map(|base| base.position())?;
         // A moving piston's cell skips the place, drop and discard branch before cancelDrop is read.
@@ -256,7 +256,7 @@ impl crate::game::ServerGame<'_> {
                 ticks,
                 BlockPos::new(pos[0], pos[1], pos[2]),
                 block.state,
-                false,
+                in_water,
             )
         });
         if landing == Landing::Continue {

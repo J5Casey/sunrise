@@ -147,7 +147,6 @@ impl crate::game::ServerGame<'_> {
                     }
                     Step::ResolveEntityPortals => {
                         sunrise_level::spans::time("entity_portals", || {
-                            self.find_entity_portals(lp);
                             self.resolve_arrivals(lp);
                         });
                         self.drain_transfers_at_level_tick(lp);
