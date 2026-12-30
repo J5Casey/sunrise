@@ -81,19 +81,22 @@ fn clone_flags(strict: bool) -> i32 {
 impl crate::game::ServerGame<'_> {
     /// Adds the block at `from` to the list `CloneCommands` puts it in.
     pub(in crate::game::server_side) fn collect_clone_block(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         blocks: &mut CloneBlocks,
         from: [i32; 3],
         to: [i32; 3],
     ) {
-        let world = &lp.common.lv.world;
-        let state = world.block(from[0], from[1], from[2]);
-        let facts = self.common.res.facts().get(state);
+        self.ensure_stateful_entity_table(lp);
+        let state = lp.common.lv.world.block(from[0], from[1], from[2]);
         let data = self.clone_data(lp, from);
-        // `getBlockEntity` makes the one a block should have and does not.
-        let has_entity =
-            data.is_some() || facts.block_entity || world.block_entities.stateful_entity(state.0);
+        // `getBlockEntity` makes the one a block should have and does not, which a factory that
+        // reads the state may answer with none.
+        let has_entity = data.is_some()
+            || !(lp.common.lv.world.block_entities).stateful_entity(state.0)
+                && self.common.res.facts().get(state).block_entity
+            || self.new_block_entity_for_state(lp, state).is_some();
+        let facts = self.common.res.facts().get(state);
         let list = if has_entity {
             &mut blocks.with_entity
         } else if facts.solid_render || facts.full_collision {

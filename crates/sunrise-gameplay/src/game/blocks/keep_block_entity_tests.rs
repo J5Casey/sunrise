@@ -8,16 +8,17 @@ use crate::game::{
     server_side::ServerTurn,
 };
 use mod_api::{
-    BlockEdit, BlockPart, BlockRun, BlockUpdateFlags, Hooks, LevelWriteHost, ModEntry,
-    OnPlaceEvent, Registrar,
+    BlockEdit, BlockEntityEvent, BlockEntityPart, BlockPart, BlockRun, BlockUpdateFlags, Hooks,
+    Host, LevelSide, LevelWriteHost, ModEntry, OnPlaceEvent, Registrar, StatefulBlockEntityEvent,
 };
 use std::{fs, path::Path, sync::Arc};
 use sunrise_core::{geometry::Vec3, nbt::Tag, position::BlockPos};
+use sunrise_gameplay_common::game::native_hooks::SharedGameExt1 as _;
 use sunrise_gameplay_common::game::{
     GameGameExt1 as _, SideGame as _, api_values::TryIntoApi as _,
     chat_common::ChatCommonGameExt1 as _,
     native_block_entity_read::NativeBlockEntityReadGameExt1 as _,
-    native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _,
+    native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _, native_hooks::with_property,
     transactions::TransactionsGameExt as _,
 };
 use sunrise_items::items::ItemStack;
@@ -138,6 +139,10 @@ fn keep_be_root(dir: &Path) -> std::path::PathBuf {
             "data/keepbe/sunrise/block/counter.json",
             br#"{"template":"minecraft:comparator"}"#,
         ),
+        (
+            "data/keepbe/sunrise/block/lode.json",
+            br#"{"template":"minecraft:oak_log"}"#,
+        ),
     ];
     fs::write(&path, Package::write_files(manifest, files).unwrap()).unwrap();
     let package = Package::read(&path).unwrap();
@@ -168,6 +173,7 @@ fn with_keep_be_game(label: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut Se
             ("keepbe:plain_b".into(), "keepbe:plain_be".into()),
             ("keepbe:vault".into(), "keepbe:vault_be".into()),
             ("keepbe:counter".into(), "keepbe:counter_be".into()),
+            ("keepbe:lode".into(), "keepbe:lode_be".into()),
         ]
         .into(),
         vec![
@@ -176,6 +182,7 @@ fn with_keep_be_game(label: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut Se
             "keepbe:plain_be".into(),
             "keepbe:vault_be".into(),
             "keepbe:counter_be".into(),
+            "keepbe:lode_be".into(),
             "minecraft:chest".into(),
             "minecraft:trapped_chest".into(),
             "minecraft:barrel".into(),
@@ -188,6 +195,7 @@ fn with_keep_be_game(label: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut Se
             "keepbe:plain_be".into(),
             "keepbe:vault_be".into(),
             "keepbe:counter_be".into(),
+            "keepbe:lode_be".into(),
         ],
     );
     for (block, kind) in CRATES {
@@ -1260,6 +1268,101 @@ fn a_clone_places_a_chest_after_the_solid_block_that_clears_its_cell() {
                 assert_eq!(world.block(4, 64, 4), state(game, chest), "{case}");
                 assert_eq!(world.block(5, 64, 4), bare, "{case}");
                 assert_eq!(entity(lp), Some((chest.to_owned(), 7)), "{case}");
+                let moved = mode.ends_with("move");
+                assert_eq!(world.block(6, 64, 4) == air, moved, "{case}");
+                assert_eq!(world.block(7, 64, 4) == air, moved, "{case}");
+                assert_eq!(world.block_entities.get(&SOURCE).is_none(), moved, "{case}");
+                assert_eq!(dropped(lp), 0, "{case}");
+            }
+        });
+    });
+}
+
+/// [`ClearsWest`] on a block that makes a block entity on the x axis only.
+#[derive(Clone)]
+struct Lode;
+
+#[mod_api::sunrise_part]
+impl BlockPart for Lode {
+    fn on_place(&self, level: &mut dyn LevelWriteHost, event: &mut OnPlaceEvent) {
+        ClearsWest.on_place(level, event);
+    }
+}
+
+#[mod_api::sunrise_part]
+impl BlockEntityPart for Lode {
+    fn stateful_block_entity(&self, _: &dyn Host, event: &mut StatefulBlockEntityEvent<'_>) {
+        event.stateful = true;
+    }
+    fn block_entity(
+        &self,
+        level: LevelSide<'_>,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<mod_api::Compound> {
+        let (LevelSide::Server(level) | LevelSide::Client(level)) = level;
+        let states = level.block_states();
+        let axis = event.state.property(&states, "axis");
+        (axis.unwrap() == Some("x")).then(Default::default)
+    }
+}
+
+#[mod_api::__subscriptions]
+impl Hooks for Lode {
+    fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+        let kind = (r.block_entity_type("lode_be"))
+            .blocks(&["keepbe:lode"])
+            .build();
+        r.block_entity_part(&kind, self.clone()).unwrap();
+    }
+}
+
+/// `CloneCommands` lists a block by what `getBlockEntity` answers: a block whose factory makes
+/// none for its state goes in with the solid ones, before the chest, and one whose factory makes
+/// one goes in with the chest, after it.
+#[test]
+#[ignore = "daily"]
+fn a_clone_lists_a_block_by_the_block_entity_its_state_makes() {
+    if run_fresh_cases(
+        "game::server_side::keep_block_entity_tests::a_clone_lists_a_block_by_the_block_entity_its_state_makes",
+        "SUNRISE_KEEP_BE_CLONE_STATE_CHILD",
+        &["clone_state"],
+    ) {
+        return;
+    }
+    let mods: mod_api::Mods = vec![ModEntry::new("keepbe", Box::new(Lode))].into();
+    sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+    mod_platform::testing::with_mods(mods, || {
+        // Only a content block's factory is asked for each state.
+        mod_api::__private::install_content_owners([("keepbe:lode", "keepbe")], [], [], []);
+        with_keep_be_game("clone_state", |game, lp| {
+            let (chest, air) = ("minecraft:chest", state(game, "minecraft:air"));
+            let registry = game.pack.assets.registry;
+            game.ensure_stateful_entity_table(lp);
+            let lode = state(game, "keepbe:lode");
+            assert!(lp.common.lv.world.block_entities.stateful_entity(lode.0));
+            for (axis, mode, held) in [
+                ("y", "", 7),
+                ("y", " replace move", 7),
+                ("y", " strict", 7),
+                ("x", "", 0),
+                ("x", " replace move", 0),
+                ("x", " strict", 7),
+            ] {
+                let case = format!("{axis}{mode}");
+                let lode = with_property(registry, lode, "axis", axis).unwrap();
+                for x in 4..8 {
+                    lp.common.lv.world.block_entities.remove(&(x, 64, 4));
+                    lp.common.lv.world.set(x, 64, 4, air).unwrap();
+                }
+                lp.common.lv.world.set(7, 64, 4, lode).unwrap();
+                seed_at(game, lp, SOURCE, chest, Some(chest));
+                assert!(game.run_command(lp, &format!("clone 6 64 4 7 64 4 4 64 4{mode}")));
+                let world = &lp.common.lv.world;
+                assert_eq!(world.block(4, 64, 4), state(game, chest), "{case}");
+                assert_eq!(world.block(5, 64, 4), lode, "{case}");
+                assert_eq!(entity(lp), Some((chest.to_owned(), held)), "{case}");
+                let made = world.block_entities.get(&(5, 64, 4)).is_some();
+                assert_eq!(made, axis == "x", "{case}");
                 let moved = mode.ends_with("move");
                 assert_eq!(world.block(6, 64, 4) == air, moved, "{case}");
                 assert_eq!(world.block(7, 64, 4) == air, moved, "{case}");
