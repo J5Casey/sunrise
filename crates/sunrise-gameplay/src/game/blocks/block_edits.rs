@@ -118,7 +118,6 @@ impl ServerGame<'_> {
             &self.common.level_data,
             &out.tracked,
             outcomes,
-            name,
             publication.as_ref().map(|_| &mut steps),
         );
         if let Some(publication) = publication {
@@ -134,8 +133,8 @@ impl ServerGame<'_> {
             );
         } else {
             self.flush_retired_block_entities(lp);
-            for pos in removed {
-                self.jukebox_removed(lp, pos);
+            for (pos, old) in removed {
+                self.jukebox_removed_by_bulk_edit(lp, pos, old);
             }
         }
         Ok(out.changed)
@@ -145,10 +144,10 @@ impl ServerGame<'_> {
     pub(in crate::game::server_side) fn publish_bulk_edit(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        removed: Vec<[i32; 3]>,
+        removed: Vec<([i32; 3], BlockStateId)>,
     ) {
-        for pos in removed {
-            self.jukebox_removed(lp, pos);
+        for (pos, old) in removed {
+            self.jukebox_removed_by_bulk_edit(lp, pos, old);
         }
     }
 }
@@ -287,9 +286,8 @@ fn replace_block_entities(
     level_data: &LevelData,
     tracked: &[Tracked],
     outcomes: Vec<Outcome>,
-    name: impl Fn(u32) -> Arc<str>,
     mut staged: Option<&mut StrictBlockSteps>,
-) -> (Vec<[i32; 3]>, Vec<WatchedWrite>) {
+) -> (Vec<([i32; 3], BlockStateId)>, Vec<WatchedWrite>) {
     let mut jukeboxes = Vec::new();
     let mut watched = Vec::new();
     for (&((x, y, z), old, new), outcome) in tracked.iter().zip(outcomes) {
@@ -310,10 +308,8 @@ fn replace_block_entities(
             continue;
         };
         let step = staged.as_deref_mut().and_then(|steps| steps.get_mut(&pos));
-        if let Some(BlockEntity::Jukebox(_)) = world.block_entities.remove(&pos)
-            && name(old) != name(new)
-        {
-            jukeboxes.push([x, y, z]);
+        if let Some(BlockEntity::Jukebox(_)) = world.block_entities.remove(&pos) {
+            jukeboxes.push(([x, y, z], BlockStateId(old)));
         }
         if step.is_some() {
             world.block_names.remove(&pos);
@@ -360,7 +356,7 @@ mod tests {
         name: impl Fn(u32) -> Arc<str>,
         keeps_block_entity: impl Fn(u32, u32) -> bool,
         make: impl Fn(&str) -> Option<BlockEntity>,
-    ) -> (Vec<[i32; 3]>, Vec<WatchedWrite>) {
+    ) -> (Vec<([i32; 3], BlockStateId)>, Vec<WatchedWrite>) {
         let outcomes = decide_block_entities(
             w,
             tracked,
@@ -369,7 +365,7 @@ mod tests {
             |w, pos, name| w.block_entities.fits_at(&pos, name),
             |_, state| make(&name(state)),
         );
-        replace_block_entities(w, &LevelData::default(), tracked, outcomes, &name, None)
+        replace_block_entities(w, &LevelData::default(), tracked, outcomes, None)
     }
 
     fn mod_entity(id: String) -> Option<BlockEntity> {
@@ -854,7 +850,7 @@ mod tests {
             |old, new| names(old) == names(new),
             BlockEntity::for_block,
         );
-        assert_eq!(songs, [[1, 5, 1]]);
+        assert_eq!(songs, [([1, 5, 1], BlockStateId(2))]);
     }
 
     #[test]
