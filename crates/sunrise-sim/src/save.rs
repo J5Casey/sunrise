@@ -22,7 +22,6 @@ mod block_entity_order;
 pub mod carrier;
 pub mod handoff;
 mod horizon_names;
-pub(crate) use horizon_names::adopt_in_player as adopt_horizon_player;
 #[cfg(test)]
 mod horizon_names_tests;
 pub mod level_mods;
@@ -35,6 +34,7 @@ mod respawn;
 pub mod root;
 use lifecycle::{Lifecycle, WriteTicket};
 pub use lifecycle::{RetireFailed, SaveClosed};
+use sunrise_world::datafix::aliases::rename as rename_aliases;
 mod writes;
 use writes::{EvictionWrites, Outstanding, Writer};
 
@@ -580,6 +580,11 @@ impl DatafixContext {
         })
     }
 }
+/// A saved player's older names, brought up to this build's: attachment keys and aliased registry IDs.
+pub(crate) fn adopt_player(player: &mut Tag) {
+    horizon_names::adopt_in_player(player);
+    rename_aliases(sunrise_world::datafix::schema::Ty::Player, player);
+}
 /// `SimpleRegionStorage.upgradeChunkTag`, as `ChunkMap.upgradeChunkTag` (chunks),
 /// `EntityStorage` and `SectionStorage.PackedChunk.parse` (POI) call it on every
 /// record they read: a world 26.3 has opened keeps the chunks nobody loaded since
@@ -587,6 +592,20 @@ impl DatafixContext {
 /// for an older level.dat. A record without a DataVersion counts as -1 (POI: 1945).
 /// `context` is needed only for an older chunk; without one it stays as saved.
 fn upgrade_record<'a>(
+    folder: Folder,
+    record: &mut NamedTag,
+    context: impl FnOnce() -> Option<&'a DatafixContext>,
+) -> Result<()> {
+    upgrade_record_version(folder, record, context)?;
+    if folder == Folder::Entities {
+        rename_aliases(
+            sunrise_world::datafix::schema::Ty::EntityChunk,
+            &mut record.tag,
+        );
+    }
+    Ok(())
+}
+fn upgrade_record_version<'a>(
     folder: Folder,
     record: &mut NamedTag,
     context: impl FnOnce() -> Option<&'a DatafixContext>,

@@ -2,6 +2,7 @@
 //! slot lists.
 use std::sync::Arc;
 use sunrise_core::nbt::{Tag, parse_snbt, snbt_whitespace};
+use sunrise_core::registry_aliases::{AliasRegistry, target};
 use sunrise_game_data::nbt_value::{number, string, text};
 use sunrise_world::item_defaults::{stack_ceiling, stack_count_in_range};
 
@@ -283,6 +284,7 @@ fn readable_component(key: &str, value: &Tag, is_native: impl Fn(&str) -> bool) 
 fn saved_item_id(tag: &Tag) -> Option<String> {
     let (namespace, path) = sunrise_world::datafix::identifier(&text(tag.get("id"))?)?;
     let id = format!("{namespace}:{path}");
+    let id = target(AliasRegistry::Item, &id).map_or(id, str::to_owned);
     (id != "minecraft:air").then_some(id)
 }
 /// A stack read from a save. Earlier Sunrise saves can hold transient components

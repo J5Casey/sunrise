@@ -1,4 +1,5 @@
 use super::*;
+use sunrise_world::datafix::aliases::renamed_block_entity;
 
 /// A live block entity's `current` encoding over the `original` NBT it was loaded from:
 /// what the game left unchanged keeps its original form, what it changed or cleared takes the
@@ -429,7 +430,7 @@ pub fn decode_block_entity_for_block(
     block: &str,
     items: &crate::items::Items,
 ) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
-    decode_block_entity_at(tag, block, None, items)
+    decode_renamed_block_entity(&renamed_at_block(tag, block), block, None, items)
 }
 
 /// Like [`decode_block_entity_for_block`] for NBT loaded into a running world: `Items` rows are
@@ -440,17 +441,29 @@ pub fn decode_block_entity_replacing(
     previous: Option<&crate::containers::BlockEntity>,
     items: &crate::items::Items,
 ) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
-    let registered = with_readable_rows(tag, block, |row| {
+    let renamed = renamed_at_block(tag, block);
+    let registered = with_readable_rows(&renamed, block, |row| {
         sunrise_items::item_nbt::readable_item_row(
             row,
             |component| sunrise_protocol::item::custom::id(component).is_some(),
             |item| items.get(item).is_some(),
         )
     });
-    decode_block_entity_at(registered.as_ref().unwrap_or(tag), block, previous, items)
+    decode_renamed_block_entity(
+        registered.as_ref().unwrap_or(&renamed),
+        block,
+        previous,
+        items,
+    )
 }
 
-fn decode_block_entity_at(
+/// The saved `tag` of an entity at `block`, with every aliased registry ID renamed.
+pub(super) fn renamed_at_block<'a>(tag: &'a Tag, block: &str) -> std::borrow::Cow<'a, Tag> {
+    renamed_block_entity(tag, block_entity_encode::mod_items_path(block))
+}
+
+/// [`decode_block_entity_replacing`] of a tag [`renamed_at_block`] returned.
+pub(super) fn decode_renamed_block_entity(
     tag: &Tag,
     block: &str,
     previous: Option<&crate::containers::BlockEntity>,
@@ -489,7 +502,7 @@ pub fn decode_block_entity(
     tag: &Tag,
     items: &crate::items::Items,
 ) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
-    decode_block_entity_with_history(tag, None, None, items)
+    decode_block_entity_with_history(&renamed_block_entity(tag, &[]), None, None, items)
 }
 
 pub(super) fn decode_block_entity_with_history(
@@ -1104,5 +1117,66 @@ mod tests {
                 r#"[{Slot:0b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":6}},{Slot:1b,id:"minecraft:coal",count:7},{Slot:2b,id:"minecraft:coal",count:1},{Slot:3b,raw:"mine"}]"#
             ))
         );
+    }
+
+    /// An aliased item ID in a container row must be renamed before `readable_item_row` checks
+    /// the live catalog, so both a chunk load and a running-world command keep the stack.
+    #[test]
+    fn an_aliased_item_in_a_container_row_survives_load_and_replace() {
+        use sunrise_core::registry_aliases::{AliasRegistry, scope};
+        let _aliases = scope(&[
+            (AliasRegistry::Item, "demo:old_gem", "demo:gem"),
+            (
+                AliasRegistry::BlockEntityType,
+                "test:old_vault",
+                "test:vault",
+            ),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("items.json"),
+            r#"{"demo:gem":{"minecraft:max_stack_size":64}}"#,
+        )
+        .unwrap();
+        let items = crate::items::Items::catalog(
+            root.path(),
+            &sunrise_world::loot::PackOverlay::NONE,
+            &sunrise_world::item_defaults::read(root.path()).unwrap(),
+        )
+        .unwrap();
+
+        let chest = parse(
+            r#"{id:"minecraft:chest",x:1,y:2,z:3,Items:[{Slot:0b,id:"demo:old_gem",count:3}]}"#,
+        );
+        for (_, loaded) in [
+            decode_block_entity_for_block(&chest, "minecraft:chest", &items).unwrap(),
+            decode_block_entity_replacing(&chest, "minecraft:chest", None, &items).unwrap(),
+        ] {
+            let BlockEntity::Chest(slots) = loaded else {
+                panic!("expected chest, got {loaded:?}");
+            };
+            assert_eq!(slots[0], Some(ItemStack::new("demo:gem", 3)));
+        }
+
+        let _declared = DeclaredContainer::new(9, &[]);
+        let _types =
+            crate::block_entity_types::scope(crate::block_entity_types::BlockEntityTypes::new(
+                [("test:vault".into(), "test:vault".into())].into(),
+                vec!["test:vault".into()],
+                ["test:vault".into()],
+            ));
+        let mod_vault = parse(
+            r#"{id:"test:old_vault",x:1,y:2,z:3,Items:[{Slot:0b,id:"demo:old_gem",count:4}]}"#,
+        );
+        for (_, loaded) in [
+            decode_block_entity_for_block(&mod_vault, "test:vault", &items).unwrap(),
+            decode_block_entity_replacing(&mod_vault, "test:vault", None, &items).unwrap(),
+        ] {
+            let BlockEntity::Mod(vault) = loaded else {
+                panic!("expected mod container, got {loaded:?}");
+            };
+            assert_eq!(vault.id(), "test:vault");
+            assert_eq!(vault.items[0], Some(ItemStack::new("demo:gem", 4)));
+        }
     }
 }
