@@ -1,4 +1,5 @@
 use super::*;
+use sunrise_world::datafix::aliases::renamed_block_entity;
 
 /// A live block entity's `current` encoding over the `original` NBT it was loaded from:
 /// what the game left unchanged keeps its original form, what it changed or cleared takes the
@@ -426,6 +427,21 @@ pub fn decode_block_entity_replacing(
     previous: Option<&crate::containers::BlockEntity>,
     items: &crate::items::Items,
 ) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
+    decode_renamed_block_entity(&renamed_at_block(tag, block), block, previous, items)
+}
+
+/// The saved `tag` of an entity at `block`, with every aliased registry ID renamed.
+pub(super) fn renamed_at_block<'a>(tag: &'a Tag, block: &str) -> std::borrow::Cow<'a, Tag> {
+    renamed_block_entity(tag, block_entity_encode::mod_items_path(block))
+}
+
+/// [`decode_block_entity_replacing`] of a tag [`renamed_at_block`] returned.
+pub(super) fn decode_renamed_block_entity(
+    tag: &Tag,
+    block: &str,
+    previous: Option<&crate::containers::BlockEntity>,
+    items: &crate::items::Items,
+) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
     let slots = block_mod_item_slots(block);
     let loot_first = mod_randomizable(block)
         .then(|| without_container_loot(tag, block_entity_encode::mod_items_path(block)))
@@ -459,7 +475,7 @@ pub fn decode_block_entity(
     tag: &Tag,
     items: &crate::items::Items,
 ) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
-    decode_block_entity_with_history(tag, None, None, items)
+    decode_block_entity_with_history(&renamed_block_entity(tag, &[]), None, None, items)
 }
 
 pub(super) fn decode_block_entity_with_history(

@@ -10,6 +10,7 @@ use crate::{
 use sunrise_core::{
     mth,
     random::{RandomSource, XoroshiroRandom, mix_stafford13, seed_from_hash},
+    registry_aliases::{AliasRegistry, resolve},
 };
 use sunrise_world::loot::{PackOverlay, number::int_value};
 mod loot;
@@ -667,7 +668,10 @@ fn float_provider<R: RandomSource>(v: &Value, random: &mut R) -> f32 {
     }
 }
 fn cost<R: RandomSource>(items: &Items, v: &Value, additional: i32, random: &mut R) -> ItemCost {
-    let id = v["id"].as_str().unwrap_or("minecraft:air");
+    let id = resolve(
+        AliasRegistry::Item,
+        v["id"].as_str().unwrap_or("minecraft:air"),
+    );
     let max = items.get(id).map_or(64, |i| i.max_stack) as i32;
     // TradeCost.toItemCost evaluates the provider before adding the modifier's
     // price, including its random draws, then clamps to the item's stack size.
@@ -707,7 +711,10 @@ impl Trades {
             Some(v) => codec_int(v).filter(|n| (1..=99).contains(n))?,
             None => 1,
         };
-        let given = ItemStack::new(gives["id"].as_str()?, count as u32);
+        let given = ItemStack::new(
+            resolve(AliasRegistry::Item, gives["id"].as_str()?),
+            count as u32,
+        );
         let (result, mut additional) = self.modified(ops, id, given, random)?;
         if let Some(Value::String(tag)) = t.get("double_trade_price_enchantments")
             && result
