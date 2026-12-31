@@ -1,5 +1,6 @@
 use super::*;
 use crate::game::transactions::TransactionsGameExt as _;
+use sunrise_core::registry_aliases::{AliasRegistry, resolve};
 
 fn qualified(id: &str) -> String {
     match id.split_once(':') {
@@ -1130,7 +1131,7 @@ pub trait BaseGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             serde_json::from_str(json).map_err(|_| mod_api::RecipeJsonError::InvalidJson)?;
         let qualify = |s: &str| match s.strip_prefix('#') {
             Some(tag) => String::from("#") + &qualified(tag),
-            None => qualified(s),
+            None => resolve(AliasRegistry::Item, &qualified(s)).to_owned(),
         };
         let json = match &json {
             serde_json::Value::String(s) => serde_json::Value::String(qualify(s)),
