@@ -5,7 +5,7 @@ use sunrise_core::{
     position::BlockPos,
 };
 use sunrise_gameplay_common::game::{FallStep, FallingBlock};
-use sunrise_sim::store::key::EntityKey;
+use sunrise_sim::store::{family::Family, key::EntityKey};
 use sunrise_world::registry::BlockStateId;
 
 /// Whether the falling block `key` still has its store row and its body.
@@ -70,7 +70,7 @@ impl ServerGame<'_> {
         }
         self.with_entity_held_out(lp, id, |game, lp| {
             let step = game.fall_landing(lp, &mut f, &mut velocity, at);
-            game.conclude_falling(lp, key, step, f, velocity);
+            let _ = game.conclude_falling(lp, key, step, f, velocity, at);
         });
     }
 
@@ -83,6 +83,9 @@ impl ServerGame<'_> {
         mut velocity: Vec3,
         entities: &[Aabb],
     ) -> sunrise_game_data::Result<Option<BlockPos>> {
+        let Some(from) = lp.common.lv.store.base(key).map(|base| base.position()) else {
+            return Ok(None);
+        };
         let step = self.fall_step(lp, key, &mut f, &mut velocity, entities)?;
         if let FallStep::Gateway(entry) = step {
             if !falling_live(lp, key) {
@@ -90,10 +93,11 @@ impl ServerGame<'_> {
             }
             self.put_falling_state(lp, key, &f);
             self.put_body_velocity(lp, key, velocity);
+            self.tilt_dripleaves_under(lp, key, Family::Falling, from, f.ground.on_ground)?;
             self.put_falling_body(lp, key, f);
             return Ok(Some(entry));
         }
-        self.conclude_falling(lp, key, step, f, velocity);
+        self.conclude_falling(lp, key, step, f, velocity, from)?;
         Ok(None)
     }
 
@@ -105,18 +109,20 @@ impl ServerGame<'_> {
         step: FallStep,
         f: FallingBlock,
         velocity: Vec3,
-    ) {
+        from: Vec3,
+    ) -> sunrise_game_data::Result<()> {
         let Some(id) = lp.common.lv.store.base(key).map(|base| base.id.get()) else {
-            return;
+            return Ok(());
         };
         if !falling_live(lp, key) {
-            return;
+            return Ok(());
         }
         self.put_falling_state(lp, key, &f);
         self.put_body_velocity(lp, key, velocity);
+        self.tilt_dripleaves_under(lp, key, Family::Falling, from, f.ground.on_ground)?;
         if matches!(step, FallStep::Falling) {
             self.store_falling_back(lp, key, f);
-            return;
+            return Ok(());
         }
         match self.finish_falling_step(lp, key, step, f) {
             Some(kept) if falling_live(lp, key) => {
@@ -128,6 +134,7 @@ impl ServerGame<'_> {
             _ if falling_live(lp, key) => self.discard_falling(lp, key, id),
             _ => {}
         }
+        Ok(())
     }
 
     /// Puts the ticked block back in its column and tells its parts it ended the tick in the air.

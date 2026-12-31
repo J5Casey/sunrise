@@ -407,29 +407,8 @@ impl crate::game::ServerGame<'_> {
                 }
                 // InfestedBlock.spawnAfterBreak: its silverfish comes out unless the
                 // tool has silk touch (#prevents_infested_spawns) or blocks don't drop.
-                if facts.name.starts_with("minecraft:infested_")
-                    && !silk
-                    && !canceled
-                    && self
-                        .common
-                        .ui
-                        .rules
-                        .bool_at(sunrise_game_data::gamerules::vanilla::BLOCK_DROPS)
-                {
-                    let at = [
-                        f64::from(pos[0]) + 0.5,
-                        f64::from(pos[1]),
-                        f64::from(pos[2]) + 0.5,
-                    ];
-                    if let Some(id) = self.spawn_mob(
-                        lp,
-                        "minecraft:silverfish",
-                        at,
-                        false,
-                        sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
-                    ) {
-                        self.mob_poof(lp, id);
-                    }
+                if facts.name.starts_with("minecraft:infested_") && !silk && !canceled {
+                    self.spawn_infestation(lp, pos);
                 }
                 // TurtleEggBlock.playerDestroy: after the drops, one egg of a
                 // mined stack is taken and the rest stay.
@@ -1135,7 +1114,7 @@ impl crate::game::ServerGame<'_> {
                 .world
                 .block_entities
                 .get_or_insert_with(key, || {
-                    BlockEntity::for_block(&name).unwrap_or(BlockEntity::Chest(Vec::new()))
+                    BlockEntity::for_block(&name).unwrap_or(BlockEntity::Chest(Vec::new().into()))
                 });
         } else if sunrise_gameplay_common::chests::is_shulker_box(&name)
             && !self.shulker_can_open(lp, pos)
@@ -1288,10 +1267,31 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let id = self.take_entity_id();
+        let made = sunrise_sim::save::Constructed::fresh();
+        self.add_falling_block_entity(
+            lp,
+            (id, made),
+            state,
+            (position, velocity),
+            drop_item,
+            damage,
+        )
+    }
+
+    /// `Level.addFreshEntity` of a falling block constructed as `(id, made)`.
+    fn add_falling_block_entity(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        (id, made): (u32, sunrise_sim::save::Constructed),
+        state: BlockStateId,
+        (position, velocity): (Vec3, Vec3),
+        drop_item: bool,
+        damage: sunrise_sim::falling_block::Damage,
+    ) -> Option<u32> {
         let mut base = sunrise_sim::store::base::EntityBase::new(
             mod_api::EntityId::new(id)?,
             mod_api::__private::entity_types::FALLING_BLOCK,
-            sunrise_sim::save::random_uuid(),
+            made.uuid,
             position,
             sunrise_sim::store::base::DEFAULT_MAX_AIR,
         );
@@ -1316,7 +1316,8 @@ impl crate::game::ServerGame<'_> {
             saved: None,
             portal: Default::default(),
         };
-        let key = self.admit_new_falling(lp, base, sunrise_sim::store::cold::ColdBase::new(), body);
+        let cold = sunrise_sim::store::cold::ColdBase::with_random(made.random);
+        let key = self.admit_new_falling(lp, base, cold, body);
         if !self.announce_fresh_join(lp, key, id) {
             return None;
         }
@@ -1434,6 +1435,7 @@ impl crate::game::ServerGame<'_> {
                     pos,
                     state,
                     hurt_per_distance,
+                    entity,
                 } => {
                     let mut damage = sunrise_sim::falling_block::Damage::falling(
                         &self.common.res.facts().get(state).name,
@@ -1447,7 +1449,19 @@ impl crate::game::ServerGame<'_> {
                         f64::from(pos.y),
                         f64::from(pos.z) + 0.5,
                     );
-                    let _ = self.spawn_falling_block_entity(lp, state, p, Vec3::ZERO, true, damage);
+                    let _ = match entity {
+                        Some(new) => self.add_falling_block_entity(
+                            lp,
+                            (new.id, constructed(new)),
+                            state,
+                            (p, Vec3::ZERO),
+                            true,
+                            damage,
+                        ),
+                        None => {
+                            self.spawn_falling_block_entity(lp, state, p, Vec3::ZERO, true, damage)
+                        }
+                    };
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
                     PlayerEffect::OpenMenu => {
@@ -3089,18 +3103,9 @@ impl crate::game::ServerGame<'_> {
         let [x, y, z] = pos;
         let at = BlockPos::new(x, y, z);
         let previous = lp.common.lv.world.block(x, y, z);
-        let b = self.common.res.behaviours();
-        let server_removal = flags & level_flags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS == 0
-            && b.block(previous) != b.block(state)
-            && !b.keeps_block_entity(previous, state)
-            && (self.common.res.facts().get(previous).block_entity
-                || lp
-                    .common
-                    .lv
-                    .world
-                    .block_entities
-                    .stateful_entity(previous.0)
-                || lp.common.lv.world.block_entities.get(&(x, y, z)).is_some());
+        let (b, facts) = (self.common.res.behaviours(), self.common.res.facts());
+        let server_removal =
+            removes_block_entity_live(b, facts, &lp.common.lv.world, pos, state, flags);
         if !server_removal {
             return self.with_level(lp, |b, level, ticks| {
                 let changed = b.set_block(level, ticks, at, state, flags);
@@ -3134,15 +3139,47 @@ impl crate::game::ServerGame<'_> {
         self.with_level(lp, |b, level, ticks| {
             let removal_updates =
                 removal.map(|removal| level.finish_remove_entity(at, previous, removal));
-            let changed =
-                b.finish_block_write(level, ticks, write, removal_updates, |level, at, state| {
-                    level.ensure_block_entity(at, state)
-                });
+            let changed = b.finish_block_write(
+                level,
+                ticks,
+                write,
+                removal_updates,
+                |level, at, old, state| level.ensure_block_entity(at, old, state),
+            );
             if create_entity {
                 level.finish_native_block(pos, previous, state, changed);
             }
             changed
         })
+    }
+}
+
+/// Whether `Level.setBlock` of `state` at `pos` runs a block entity's `preRemoveSideEffects`,
+/// which needs the server at hand.
+pub(in crate::game) fn removes_block_entity_live(
+    b: &Behaviours,
+    facts: &sunrise_items::blocks::BlockFacts,
+    world: &sunrise_level::world::World,
+    [x, y, z]: [i32; 3],
+    state: BlockStateId,
+    flags: i32,
+) -> bool {
+    if flags & level_flags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS != 0 {
+        return false;
+    }
+    let previous = world.block(x, y, z);
+    b.block(previous) != b.block(state)
+        && !b.keeps_block_entity(previous, state)
+        && (facts.get(previous).block_entity
+            || world.block_entities.stateful_entity(previous.0)
+            || world.block_entities.get(&(x, y, z)).is_some())
+}
+
+/// The own random and UUID of an entity a level constructed.
+fn constructed(new: sunrise_world::level::NewEntity) -> sunrise_sim::save::Constructed {
+    sunrise_sim::save::Constructed {
+        random: sunrise_core::random::EntityRandom::own(new.random.into()),
+        uuid: new.uuid,
     }
 }
 
@@ -3470,6 +3507,8 @@ impl crate::game::ServerGame<'_> {
                 rand_sequences: &mut self.server.rand_sequences,
                 pending: &mut self.common.pending,
                 spill: &mut self.server.spill.0,
+                entity_ids: (!super::lan_entities::entity_ids_spent(self.server.next_entity))
+                    .then_some(&mut self.server.next_entity),
                 tickets: lp.lv.chunk_ticking.tickets.levels(),
                 random_tick_sections: &mut lp.lv.chunk_ticking.random_tick_sections,
                 lid_openers: &mut lp.lv.lid_openers,
@@ -3847,7 +3886,7 @@ mod tests {
                 crate::game::native_entity_refs::tests::bind_local_player(game, lp, 5, 5);
                 lp.common.lv.world.block_entities.insert(
                     (4, 64, 4),
-                    sunrise_level::containers::BlockEntity::Chest(vec![None; 27]),
+                    sunrise_level::containers::BlockEntity::Chest(vec![None; 27].into()),
                 );
                 game.record_open_container(lp, (4, 64, 4));
                 lp.common
