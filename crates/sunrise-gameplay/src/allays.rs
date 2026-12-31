@@ -78,7 +78,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                     let (Some(item), Some(m)) = (p.dropped.get(item_key), p.mobs.get(key)) else {
                         continue;
                     };
-                    if item.pickup_delay != 0
+                    if item.pickup_delay > 0
                         || p.store.base(item_key).is_none_or(|base| base.is_removed())
                         || !allay::wants_item(m, &item.stack)
                     {
