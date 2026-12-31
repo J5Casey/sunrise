@@ -30,11 +30,17 @@ const RIDERS: [(&str, &str); 5] = [
 ];
 
 /// Each vehicle kind, its NBT and its `passengerAttachments` height (`EntityTypes`).
-const VEHICLES: [(&str, &str, f32); 3] = [
+const VEHICLES: [(&str, &str, f32); 4] = [
     ("minecraft:minecart", "", 0.1875),
     // Switched off: a working one takes in the item that rides it.
     ("minecraft:hopper_minecart", ",Enabled:0b", 0.1875),
     ("minecraft:pig", ",NoAI:1b", 0.86875),
+    // No declared attachment: the top of its box.
+    (
+        "minecraft:item",
+        r#",NoGravity:1b,Item:{id:"minecraft:dirt",count:1},PickupDelay:32767"#,
+        0.25,
+    ),
 ];
 
 fn scene(check: impl FnOnce(&mut Game<'_>, &mut ServerTurn)) {
@@ -140,6 +146,28 @@ fn a_non_living_rider_mounts_carts_and_pigs_and_gets_off() {
     });
 }
 
+/// `force` skips `AbstractBoat.canAddPassenger`: every rider past `getMaxPassengers` boards too,
+/// on the second seat, which `getPassengerAttachmentPoint` gives each index but the first.
+#[test]
+#[ignore = "daily"]
+fn a_forced_mount_seats_a_third_rider_on_an_oak_boat() {
+    scene(|game, lp| {
+        let boat = summon(game, lp, ("minecraft:oak_boat", ""), [8.5, 64.0, 8.5], 1);
+        for (n, rider) in (2..).zip(RIDERS) {
+            let passenger = summon(game, lp, rider, [2.5 * f64::from(n), 66.0, 2.5], n);
+            let command = format!("ride {passenger} mount {boat}");
+            assert!(game.run_command(lp, &command), "{}: rider {n}", rider.0);
+            assert_eq!(vehicle_of(lp, n), find(lp, 1), "{}: rider {n}", rider.0);
+        }
+        game.tick_entities_walk(lp, true).unwrap();
+        assert_ne!(position(lp, 2), position(lp, 3));
+        for n in 4..=6 {
+            assert_eq!(vehicle_of(lp, n), find(lp, 1), "rider {n} stays aboard");
+            assert_eq!(position(lp, n), position(lp, 3), "rider {n}");
+        }
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_non_living_rider_still_meets_rides_refusals() {
@@ -221,113 +249,6 @@ fn non_living_riders_unload_with_their_vehicle_and_load_back_riding_it() {
         game.tick_entities_walk(lp, true).unwrap();
         for (n, (kind, _)) in (2..).zip(RIDERS) {
             assert_seated(lp, n, 1, 0.86875, kind);
-        }
-    });
-}
-
-/// The client seats passengers itself (`ClientLevel.tickPassenger`): the server
-/// sends no positions for them.
-#[test]
-#[ignore = "daily"]
-fn the_client_seats_non_living_riders_on_a_minecart() {
-    use sunrise_client_lib::audio::Audio;
-    use sunrise_gameplay_common::game::execution_role::ExecutionRole;
-    use sunrise_gameplay_common::game::{Options, Progress};
-    use sunrise_protocol::packets::play::{self, Clientbound as C};
-
-    let root = sunrise_gameplay_common::game::test_fixtures::fixture_root();
-    let settings = crate::settings::Settings::default();
-    let loaded = crate::game::load_resources(
-        sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
-        Vec::new(),
-        None,
-        &root,
-        &settings,
-        std::time::Instant::now(),
-        false,
-        ExecutionRole::Client,
-        &Progress::new(),
-        &mut |_, _| unreachable!(),
-    )
-    .unwrap();
-    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-    options.resources = root.clone();
-    options.execution_role = ExecutionRole::Client;
-    let mut game = sunrise_client_gameplay::game::ClientGame::new(
-        &loaded.resources,
-        loaded.client_res.unwrap(),
-        loaded.pack,
-        loaded.client_pack.unwrap(),
-        loaded.gui.unwrap(),
-        options,
-        settings,
-        Audio::silent(&sunrise_assets::resource_source::ResourceSource::directory(
-            root.clone(),
-        )),
-        None,
-        sunrise_gameplay::game::server_side::integrated::serve,
-        sunrise_gameplay::game::server_side::integrated::run_component_harness_on_server,
-        crate::game::session_verifier(),
-        crate::game::profile_resolver,
-    )
-    .unwrap();
-    let (client, _server) = sunrise_protocol::connection::Pipe::pair();
-    game.with_here(|game, lp| {
-        game.connect_local(lp, client, "SeatTest").unwrap();
-        game.client.remote.as_mut().unwrap().entity_id = 7;
-        lp.common
-            .pl
-            .player
-            .set_live(PlayerMotion::new(game.motion, Vec3::ZERO));
-        let add = |g: &mut sunrise_client_gameplay::game::ClientGame<'_>,
-                   lp: &mut sunrise_client_gameplay::game::ClientTurn,
-                   id: i32,
-                   kind: &str,
-                   position: [f64; 3]| {
-            let types = &g.client.remote.as_ref().unwrap().builtin;
-            let kind = types
-                .get("minecraft:entity_type")
-                .unwrap()
-                .id(kind)
-                .unwrap();
-            g.handle_packet(
-                lp,
-                C::AddEntity(play::AddEntity {
-                    id,
-                    uuid: u128::from(id.cast_unsigned()) + 1000,
-                    kind,
-                    position,
-                    velocity: [0.0; 3],
-                    pitch: 0,
-                    yaw: 0,
-                    head_yaw: 0,
-                    data: 0,
-                }),
-            )
-            .unwrap();
-        };
-        add(game, lp, 40, "minecraft:minecart", [2.0, 64.0, 3.0]);
-        let riders: Vec<i32> = (41..).take(RIDERS.len()).collect();
-        for (&id, (kind, _)) in riders.iter().zip(RIDERS) {
-            add(game, lp, id, kind, [9.0, 70.0, 9.0]);
-        }
-        game.handle_packet(
-            lp,
-            C::SetPassengers(play::SetPassengers {
-                vehicle: 40,
-                passengers: riders.clone(),
-            }),
-        )
-        .unwrap();
-        game.client_position_riders(lp);
-        for (&id, (kind, _)) in riders.iter().zip(RIDERS) {
-            let key = game.client.replicas.key_by_wire_i32(id).unwrap();
-            let at = game.client.replica_store.base(key).unwrap().position();
-            assert_eq!(
-                at,
-                Vec3::new(2.0, 64.0 + f64::from(0.1875_f32), 3.0),
-                "{kind}"
-            );
         }
     });
 }

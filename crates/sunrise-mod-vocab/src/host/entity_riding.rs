@@ -113,12 +113,12 @@ pub trait EntityRidingBackendMut {
     /// Attempts to board a vehicle through the shared server mount path, and names the cause of
     /// a refusal (`StartRidingRefusal`).
     ///
-    /// Players, mobs and declared general entities can ride a mob, boat, minecart, declared
-    /// general vehicle or generic seat (such as an armor stand or display). A general type with
-    /// `NoSave` can ride but cannot carry a passenger, even when forced. A successful mob mount
-    /// drops its lead as an item without a sound and emits `entity_unleash`; a refused mount
-    /// leaves the lead alone. Mob capacity follows its species. Boats and minecarts keep their
-    /// vehicle limits even when forced; other seats admit one passenger unless forced.
+    /// Any entity can ride any entity whose type `Entity.startRiding` lets carry a passenger: not
+    /// a marker, an ominous item spawner, a part of the ender dragon or a type that is not saved
+    /// with the level, such as a general type with `NoSave`, even when forced. A successful mob
+    /// mount drops its lead as an item without a sound and emits `entity_unleash`; a refused mount
+    /// leaves the lead alone. Unforced, a mob or boat takes its type's count and any other vehicle
+    /// one passenger; `force` skips that count, as `/ride` does.
     /// Player boarding cooldown and the strider's
     /// eye-in-lava admission check are not represented by the game.
     /// A player vehicle is refused as `StartRidingRefusal::PlayerVehicle`, forced or not:

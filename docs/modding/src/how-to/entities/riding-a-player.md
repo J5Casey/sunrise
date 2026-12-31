@@ -99,15 +99,15 @@ impl EntityPart for Seat {
 
 ## Mounting other vehicles and refusal causes
 
-`EntityRef::start_riding(host, vehicle, force)` seats a player, mob or declared general entity on
-any entity vanilla lets carry a passenger, an item, projectile or display as much as a boat, and answers `Ok(())`. Where it
-refuses, it names the cause as a `StartRidingRefusal`:
+`EntityRef::start_riding(host, vehicle, force)` seats any entity on any entity
+vanilla lets carry a passenger, an item, projectile or display as much as a boat, and answers
+`Ok(())`. Where it refuses, it names the cause as a `StartRidingRefusal`:
 
 | Refusal | Cause |
 | --- | --- |
 | `NoEntity` | A handle is stale or held out, or names an entity that was removed, is dying, or is in another level. Also the answer with no game backend. |
 | `PlayerVehicle` | The vehicle is a player, forced or not. |
-| `UnsupportedRider` | The rider is not a player, mob or declared general entity. |
+| `UnsupportedRider` | The rider is a part of the ender dragon, not an entity of its own. |
 | `UnsupportedVehicle` | The vehicle cannot carry passengers, forced or not: a marker, an ominous item spawner, a part of the ender dragon, or a type that is not saved with the level (a leash knot, lightning bolt, fishing bobber or general type declared `NoSave`). |
 | `SameEntity` | The rider is the vehicle. |
 | `AlreadyRiding` | The rider already rides this vehicle. |
