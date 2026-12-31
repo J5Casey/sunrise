@@ -5,7 +5,7 @@
 use super::level_sounds_common::LevelSound;
 use crate::game::server_side::creatures_server::borrowed_tick::mob_read;
 use mod_api::SoundSource;
-use sunrise_gameplay::allays::{AllayLevel, AllayPlayer, SightView};
+use sunrise_gameplay::allays::{AllayLevel, AllayPlayer};
 use {
     sunrise_items::items::ItemStack, sunrise_sim::first_person_sim::Hand,
     sunrise_sim::mobs::Species, sunrise_sim::mobs::allay, sunrise_sim::store::key::EntityKey,
@@ -166,19 +166,6 @@ impl AllayLevel for crate::game::server_side::ServerAt<'_, '_> {
             pitch,
             except_actor,
         );
-    }
-    fn with_sight_view<R>(&self, scan: impl FnOnce(SightView<'_>) -> R) -> R {
-        let view = crate::game::server_side::ServerAtRef {
-            g: &*self.g,
-            lp: &*self.lp,
-        };
-        let w = view.mob_world_base(&[]);
-        scan(SightView {
-            store: &self.lp.common.lv.store,
-            mobs: &self.lp.common.lv.bodies.mobs,
-            dropped: &self.lp.common.lv.bodies.items,
-            line_of_sight: &|from_eye, to| w.line_of_sight(from_eye, to),
-        })
     }
     fn trigger_block(&mut self, uuid: [i32; 4], name: &str, pos: [i32; 3], stack: &ItemStack) {
         self.g.for_each_player(&mut *self.lp, |g, lp| {

@@ -52,6 +52,7 @@ pub mod illager;
 pub mod illusioner;
 pub mod invulnerable;
 pub mod item_break;
+pub mod item_sensor;
 pub mod keyframes;
 pub mod landing;
 pub mod leash;

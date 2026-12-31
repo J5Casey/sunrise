@@ -103,6 +103,10 @@ pub enum Tracker {
         eye: bool,
         block_eye: bool,
     },
+    Item {
+        id: mod_api::EntityId,
+        eye: bool,
+    },
     Block([i32; 3]),
 }
 impl Tracker {
@@ -123,6 +127,14 @@ impl Tracker {
                     t.position.z,
                 ]
             }),
+            Tracker::Item { id, eye } => {
+                let (_, base) = w.side.dropped_items()?.by_id(id)?;
+                let mut at = base.position();
+                if eye {
+                    at.y += crate::entities::ItemEntity::EYE_HEIGHT;
+                }
+                Some(at.components())
+            }
             Tracker::Block(p) => Some([
                 f64::from(p[0]) + 0.5,
                 f64::from(p[1]) + 0.5,
@@ -140,6 +152,10 @@ impl Tracker {
                     block_of(t.position)
                 }
             }),
+            Tracker::Item { id, .. } => {
+                let (_, base) = w.side.dropped_items()?.by_id(id)?;
+                Some(block_of(base.position()))
+            }
             Tracker::Block(p) => Some(p),
         }
     }
@@ -204,6 +220,7 @@ pub struct Memories {
     pub sniffer_happy: Slot<bool>,
     pub sniff_cooldown: Slot<()>,
     pub gaze_cooldown_ticks: Slot<i32>,
+    pub nearest_wanted_item: Slot<mod_api::EntityId>,
     pub transport_items_cooldown_ticks: Slot<i32>,
     pub nearest_attackable: Slot<Who>,
     pub attack_target: Slot<Who>,
@@ -244,6 +261,7 @@ impl Memories {
         self.sniffer_happy.tick();
         self.sniff_cooldown.tick();
         self.gaze_cooldown_ticks.tick();
+        self.nearest_wanted_item.tick();
         self.transport_items_cooldown_ticks.tick();
         self.visited_block_positions.tick();
         self.unreachable_transport_block_positions.tick();
@@ -279,6 +297,7 @@ impl Act {
 /// Which brain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Allay,
     Axolotl,
     Sniffer,
     /// A happy ghast (the brain ticks while it is a ghastling).
@@ -289,7 +308,9 @@ pub enum Kind {
     Tadpole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+type WantsItem = fn(&Mob, &MobWorld<'_>, &crate::items::ItemStack) -> bool;
+
+#[derive(Clone, Copy, Debug)]
 enum Sensor {
     Living,
     AxolotlAttackables,
@@ -298,11 +319,18 @@ enum Sensor {
     Players,
     Tempting,
     AdultAnyType,
+    NearestItem(WantsItem),
 }
 impl Kind {
     /// `BRAIN_PROVIDER`'s sensors, in order (all scan every 20 ticks).
     fn sensors(self) -> &'static [Sensor] {
         match self {
+            Kind::Allay => &[
+                Sensor::Living,
+                Sensor::Players,
+                Sensor::HurtBy,
+                Sensor::NearestItem(|m, _, stack| super::allay::wants_item(m, stack)),
+            ],
             Kind::Axolotl => &[
                 Sensor::Living,
                 Sensor::AdultSameType,
@@ -376,6 +404,7 @@ pub fn kind_of(m: &Mob) -> Option<Kind> {
 }
 fn kind_for_species(species: Species) -> Option<Kind> {
     match species {
+        Species::Allay => Some(Kind::Allay),
         Species::Axolotl => Some(Kind::Axolotl),
         Species::Sniffer => Some(Kind::Sniffer),
         // Every happy ghast has the brain; only the ghastling's ticks.
@@ -410,6 +439,8 @@ pub fn init(m: &mut Mob, shuffle_seed: i64) {
         list: Vec::new(),
     };
     b.list = match kind {
+        // The allay's existing goals consume its brain's item sensor.
+        Kind::Allay => Vec::new(),
         Kind::Axolotl => axolotl_package(shuffle_seed),
         Kind::Sniffer => sniffer_package(shuffle_seed),
         Kind::Ghastling => ghastling_package(shuffle_seed),
@@ -673,7 +704,7 @@ fn update_activity(m: &mut Mob, base: &mut EntityBase, synced: MobSyncedRef<'_>,
         Kind::Sniffer => &[Act::Dig, Act::Sniff, Act::Idle],
         Kind::Ghastling => &[Act::Panic, Act::Idle],
         // `TadpoleAi.updateActivity`: `setActiveActivityToFirstValid(IDLE)`.
-        Kind::CopperGolem | Kind::Tadpole => &[Act::Idle],
+        Kind::Allay | Kind::CopperGolem | Kind::Tadpole => &[Act::Idle],
         Kind::Axolotl => unreachable!(),
     };
     for &a in order {
@@ -713,7 +744,7 @@ const EXPLORED_MAX: usize = 20;
 
 // ---- Sensors ------------------------------------------------------------
 
-fn tick_sensors(
+pub(super) fn tick_sensors(
     m: &mut Mob,
     base: &EntityBase,
     synced: MobSyncedRef<'_>,
@@ -751,6 +782,14 @@ fn tick_sensors(
             Sensor::Players => sense_players(m, base, synced, w),
             Sensor::Tempting => sense_tempting(m, base, w),
             Sensor::AdultAnyType => sense_adult(m, base, w),
+            Sensor::NearestItem(wants) => {
+                let item = w
+                    .side
+                    .dropped_items()
+                    .filter(|_| w.can_grief(base.id.get()))
+                    .and_then(|items| items.nearest_wanted(m, base, w, |stack| wants(m, w, stack)));
+                mem(m).nearest_wanted_item.set_opt(item);
+            }
         }
     }
 }
@@ -2089,6 +2128,11 @@ fn tracker_visible(m: &mut Mob, base: &EntityBase, w: &MobWorld, t: Tracker) -> 
         Tracker::Entity { who, .. } => {
             w.target_info(who).is_some_and(|i| i.alive) && visible_contains(m, base, w, who)
         }
+        // EntityTracker only checks the visible-living memory for living targets.
+        Tracker::Item { id, .. } => w
+            .side
+            .dropped_items()
+            .is_some_and(|items| items.by_id(id).is_some()),
         Tracker::Block(_) => true,
     }
 }
@@ -2183,7 +2227,7 @@ fn follow_temptation_close(m: &mut Mob) -> f64 {
         }
         // `new FollowTemptation(speed)`: the default close-enough distance, 2.5.
         Kind::Axolotl | Kind::Tadpole => 2.5,
-        Kind::Ghastling | Kind::CopperGolem => 3.0,
+        Kind::Allay | Kind::Ghastling | Kind::CopperGolem => 3.0,
     }
 }
 fn can_mate_with(m: &Mob, w: &MobWorld, partner: Who) -> bool {
@@ -3145,6 +3189,7 @@ fn who(w: Who) -> String {
 fn tracker(t: Tracker) -> String {
     match t {
         Tracker::Entity { who: e, .. } => who(e),
+        Tracker::Item { id, .. } => format!("e{}", id.get()),
         Tracker::Block(p) => pos(p),
     }
 }
