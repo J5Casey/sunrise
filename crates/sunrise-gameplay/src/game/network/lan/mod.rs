@@ -4468,6 +4468,9 @@ mod admission_tests;
 #[cfg(test)]
 #[path = "living_flags_tests.rs"]
 mod living_flags_tests;
+#[cfg(test)]
+#[path = "player_score_tests.rs"]
+mod player_score_tests;
 
 #[cfg(test)]
 #[path = "join_admission_tests.rs"]
