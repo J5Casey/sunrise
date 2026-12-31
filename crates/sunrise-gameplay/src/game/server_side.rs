@@ -429,6 +429,9 @@ pub mod ride_transitions;
 #[cfg(test)]
 #[path = "modding/shared_component_tests.rs"]
 mod shared_component_tests;
+#[cfg(test)]
+#[path = "modding/smithing_recipe_kind_tests.rs"]
+mod smithing_recipe_kind_tests;
 
 #[path = "modding/native_hanging.rs"]
 pub(in crate::game) mod native_hanging;
