@@ -734,7 +734,7 @@ pub enum After {
         sunrise_level::block_edit::BulkPublication,
         Vec<super::super::block_edits_common::Tracked>,
         Vec<sunrise_level::world::WatchedWrite>,
-        Vec<[i32; 3]>,
+        Vec<([i32; 3], BlockStateId)>,
         StrictBlockSteps,
         /// The log's lines for the block entities it found mismatched.
         Vec<String>,
