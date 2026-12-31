@@ -429,6 +429,9 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         direction: Direction,
         support: SupportType,
     ) -> Option<bool> {
+        if self.b.declares_support(state) {
+            return None;
+        }
         let shape = self.positioned_collision(pos, state)?;
         Some(support.is_supporting(&shape, direction).unwrap_or(false))
     }
@@ -447,9 +450,8 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         let face = direction.opposite();
         match self.positioned_collision(pos, state) {
             Some(shape) => {
-                SupportType::Full
-                    .is_supporting(&shape, face)
-                    .unwrap_or(false)
+                self.positioned_support(pos, state, face, SupportType::Full)
+                    .unwrap_or_else(|| self.b.is_face_sturdy(state, face))
                     || super::data::analyse_shape(&shape)
                         .is_ok_and(|info| info.full_faces & (1 << face as u8) != 0)
             }
