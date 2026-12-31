@@ -504,6 +504,32 @@ mod tests {
                         assert_eq!(game.apply_block_edit(lp, &edit), Ok(1));
                         assert_eq!(*heard.lock().unwrap(), vec![([f64::from(x) + 0.5, 64.5, 4.5], old)]);
                     }
+                    assert!(game.run_command(lp, "setblock 10 64 4 minecraft:stone"));
+                    assert!(game.run_command(lp, "setblock 11 64 4 minecraft:jukebox"));
+                    for (command, keeps) in [
+                        ("setblock 4 64 4 minecraft:air", false),
+                        ("setblock 4 64 4 minecraft:stone", false),
+                        ("setblock 4 64 4 minecraft:jukebox[has_record=false]", true),
+                        ("fill 4 64 4 4 64 4 minecraft:air", false),
+                        ("fill 4 64 4 4 64 4 minecraft:air strict", false),
+                        ("clone 10 64 4 10 64 4 4 64 4", false),
+                        ("clone 11 64 4 11 64 4 4 64 4", false),
+                    ] {
+                        let pos = (4, 64, 4);
+                        game.run_command(lp, "setblock 4 64 4 minecraft:air");
+                        assert!(game.run_command(lp, "setblock 4 64 4 minecraft:jukebox"));
+                        assert!(game.run_command(lp, "item replace block 4 64 4 container.0 with minecraft:music_disc_cat"));
+                        let old = lp.common.lv.world.block(4, 64, 4);
+                        let generation = lp.common.lv.world.block_entities.generation(&pos).unwrap();
+                        heard.lock().unwrap().clear();
+
+                        assert!(game.run_command(lp, command), "{command}");
+
+                        let kept = lp.common.lv.world.block_entities.generation(&pos) == Some(generation);
+                        assert_eq!(kept, keeps, "{command}");
+                        let expected = if keeps { vec![] } else { vec![([4.5, 64.5, 4.5], old)] };
+                        assert_eq!(*heard.lock().unwrap(), expected, "{command}");
+                    }
                 });
             });
         });
