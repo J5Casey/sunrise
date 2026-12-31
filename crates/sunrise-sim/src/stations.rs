@@ -14,6 +14,8 @@ use sunrise_world::loot::PackOverlay;
 use sunrise_world::native_load_context::LoopContext;
 #[cfg(test)]
 mod grindstone_part_tests;
+#[cfg(test)]
+mod mod_brewing_tests;
 mod models;
 #[cfg(test)]
 mod recipe_load_tests;
@@ -122,6 +124,7 @@ impl StationData {
                 let mut brewing = crate::brewing::Brewing::from_recipes(
                     sources.brewing_recipes().cloned().collect(),
                 );
+                brewing.mods = crate::crafting::mod_kinds::ModBrewingRecipes::of(items, sources);
                 let added = |key| sources.property_additions.get(key).into_iter().flatten();
                 brewing.reagents.extend(added("brewing_reagent").cloned());
                 brewing.inputs.extend(added("brewing_input").cloned());

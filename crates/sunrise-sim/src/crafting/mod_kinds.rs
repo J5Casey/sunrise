@@ -1,6 +1,6 @@
 //! Registered serializer resolution, fatal unknown IDs and shared grid dispatch.
 use super::*;
-use mod_api::{__private::LoadedCraftingRecipe, CraftingGrid, SmithingInput};
+use mod_api::{__private::LoadedCraftingRecipe, BrewingInput, CraftingGrid, SmithingInput};
 use std::result::Result;
 
 #[derive(Clone)]
@@ -32,11 +32,13 @@ pub(crate) fn displays(recipe_type: &str) -> usize {
 }
 /// The station of a mod kind's recipes.
 pub(crate) fn station(recipe_type: &str, serializer: &str) -> &'static str {
-    crafting_station(if recipe_type == "minecraft:smithing" {
-        recipe_type
-    } else {
-        serializer
-    })
+    crafting_station(
+        if matches!(recipe_type, "minecraft:smithing" | "minecraft:brewing") {
+            recipe_type
+        } else {
+            serializer
+        },
+    )
 }
 use sunrise_items::items::StackDefaults;
 use sunrise_items::recipe_sources::source_path;
@@ -274,6 +276,91 @@ impl ModRecipe {
     }
     pub fn written(&self) -> Result<Option<String>, String> {
         self.loaded.write()
+    }
+}
+
+/// One load's recipes of mods' brewing kinds, in the registration order of their files.
+pub(crate) struct ModBrewingRecipes {
+    /// Each with the number of vanilla brewing recipes registered before it.
+    recipes: Vec<(usize, ModRecipe)>,
+    defaults: StackDefaults,
+}
+impl ModBrewingRecipes {
+    /// None without such a recipe: the stand then asks no mod and converts no stack.
+    pub(crate) fn of(
+        items: &Items,
+        sources: &ResolvedSources,
+    ) -> Option<Box<dyn sunrise_level::brewing::ModBrewing>> {
+        let recipes: Vec<_> = sources
+            .mod_brewing_recipes()
+            .map(|(after, recipe)| (after, recipe.clone()))
+            .collect();
+        (!recipes.is_empty()).then(|| {
+            Box::new(Self {
+                recipes,
+                defaults: items.stack_defaults(),
+            }) as _
+        })
+    }
+}
+impl sunrise_level::brewing::ModBrewing for ModBrewingRecipes {
+    fn matches(&self, context: &LoopContext, input: &ItemStack, reagent: &ItemStack) -> bool {
+        let Some(input) = brewing_input(input, reagent) else {
+            return false;
+        };
+        let reader = sunrise_level::api_context::LoopReader(context);
+        let context = reader.context();
+        self.recipes
+            .iter()
+            .any(|(_, recipe)| recipe.brews(&context, &input))
+    }
+    fn brew(
+        &self,
+        context: &LoopContext,
+        bottle: &ItemStack,
+        reagent: &ItemStack,
+        before: usize,
+    ) -> Option<Option<ItemStack>> {
+        let input = brewing_input(bottle, reagent)?;
+        let reader = sunrise_level::api_context::LoopReader(context);
+        let context = reader.context();
+        let (_, recipe) = self
+            .recipes
+            .iter()
+            .take_while(|(after, _)| *after <= before)
+            .find(|(_, recipe)| recipe.brews(&context, &input))?;
+        let made = recipe.brew(&context, &input, &self.defaults);
+        Some(made.unwrap_or_else(|| Some(bottle.clone())))
+    }
+}
+/// None when a stack cannot be shown to a mod.
+fn brewing_input(input: &ItemStack, reagent: &ItemStack) -> Option<BrewingInput> {
+    Some(BrewingInput::new(to_api(input)?, to_api(reagent)?))
+}
+impl ModRecipe {
+    /// `BrewingRecipe.matches`; a panicking kind matches nothing.
+    fn brews(&self, context: &dyn mod_api::LoopContext, input: &BrewingInput) -> bool {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.loaded.brews(context, input)
+        }))
+        .unwrap_or(false)
+    }
+    /// `BrewingRecipe.assemble`: what the slot holds, or None when the kind panicked or its
+    /// stack is not valid.
+    fn brew(
+        &self,
+        context: &dyn mod_api::LoopContext,
+        input: &BrewingInput,
+        defaults: &StackDefaults,
+    ) -> Option<Option<ItemStack>> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match self.loaded.brew(context, input) {
+                Some(made) => from_api(made, defaults).map(Some),
+                None => Some(None),
+            }
+        }))
+        .ok()
+        .flatten()
     }
 }
 
