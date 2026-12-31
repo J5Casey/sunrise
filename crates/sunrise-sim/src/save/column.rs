@@ -414,42 +414,10 @@ pub(super) fn encode_full(
             .state(chunk.block(p.0 & 15, p.1, p.2 & 15))
             .map_or_else(String::new, |s| s.name.clone())
     };
-    enum SavedBlockEntity<'a> {
-        Modelled(&'a crate::containers::BlockEntity),
-        Raw(&'a Tag),
-    }
-    let mut by_pos: FxHashMap<(i32, i32, i32), SavedBlockEntity<'_>> = FxHashMap::default(); // LOOKUP
-    let mut positions: Vec<(i32, i32, i32)> = Vec::with_capacity(
-        chunk.block_entities.len() + extras.map_or(0, |e| e.block_entities.len()),
-    );
-    for (p, e) in &chunk.block_entities {
-        if by_pos.insert(*p, SavedBlockEntity::Modelled(e)).is_none() {
-            positions.push(*p);
-        }
-    }
-    if let Some(extras) = extras {
-        for raw in &extras.block_entities {
-            let pos = block_entity_order::saved_at(raw, [chunk.x, chunk.z]).unwrap_or_else(|| {
-                (
-                    number(raw.get("x")).unwrap_or(0) as i32,
-                    number(raw.get("y")).unwrap_or(0) as i32,
-                    number(raw.get("z")).unwrap_or(0) as i32,
-                )
-            });
-            let state = chunk.get(pos.0 & 15, pos.1, pos.2 & 15) as usize;
-            let still_there =
-                tables.is_none_or(|t| t.block_entity.get(state).copied().unwrap_or(true));
-            if still_there && !by_pos.contains_key(&pos) {
-                by_pos.insert(pos, SavedBlockEntity::Raw(raw));
-                positions.push(pos);
-            }
-        }
-    }
-    let order = block_entity_order::save_order(chunk, &positions);
-    let block_entities: Vec<Tag> = order
+    let block_entities: Vec<Tag> = block_entity_order::ordered_entries(chunk, tables)
         .into_iter()
-        .map(|pos| match by_pos[&pos] {
-            SavedBlockEntity::Modelled(e) => {
+        .map(|(pos, entry)| match entry {
+            block_entity_order::SavedBlockEntity::Modelled(e) => {
                 let p = &pos;
                 let block = block_name(p);
                 let stored = extras
@@ -554,7 +522,7 @@ pub(super) fn encode_full(
                 }
                 saved
             }
-            SavedBlockEntity::Raw(raw) => {
+            block_entity_order::SavedBlockEntity::Raw(raw) => {
                 crate::block_entity_nbt::canonical(raw).unwrap_or_else(|| raw.clone())
             }
         })
