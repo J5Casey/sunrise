@@ -175,6 +175,11 @@ impl TryIntoEngine<()> for mod_api::Block {
                 .as_ref()
                 .map(|v| v.try_into_engine(&()))
                 .transpose()?,
+            support_shapes: self
+                .support_shapes
+                .as_ref()
+                .map(|v| v.try_into_engine(&()))
+                .transpose()?,
             outline_context_shapes: self
                 .outline_context_shapes
                 .iter()
