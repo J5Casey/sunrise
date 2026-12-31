@@ -625,7 +625,7 @@ fn two_loaded_blocks_keep_the_forms_their_shared_values_were_first_saved_in() {
             chunk.set(x & 15, y, z & 15, chest.0);
             let mut slots = vec![None; 27];
             slots[0] = Some(stew(4));
-            let entity = BlockEntity::Chest(slots);
+            let entity = BlockEntity::Chest(slots.into());
             chunk.block_entities.push(((x, y, z), entity));
         }
         save.save(&[Arc::new(chunk)], registry, biomes).unwrap();
