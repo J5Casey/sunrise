@@ -1940,7 +1940,6 @@ mod drop_chances_tests;
 #[path = "data/fire_tests_server.rs"]
 pub mod fire_tests;
 
-use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 use sunrise_gameplay_common::game::tables::GameItems as _;
 
 use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
