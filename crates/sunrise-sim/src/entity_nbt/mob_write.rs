@@ -1263,6 +1263,7 @@ pub fn write_mob(
         // the state it is in, which is always written (`idle` when it is not
         // rolled up).
         "minecraft:armadillo" => {
+            write_armadillo_memories(m, map);
             map.insert(
                 "state".into(),
                 string(crate::mobs::armadillo::state_name(

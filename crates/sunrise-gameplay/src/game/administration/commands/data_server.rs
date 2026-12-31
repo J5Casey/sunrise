@@ -295,7 +295,15 @@ impl crate::game::ServerGame<'_> {
                     let keep_liked_player =
                         unreadable_brain && slot.species() == sunrise_sim::mobs::Species::Allay;
                     new.random = slot.random.clone();
-                    let old = std::mem::replace(slot, new);
+                    let mut old = std::mem::replace(slot, new);
+                    if slot.species() == sunrise_sim::mobs::Species::Armadillo {
+                        sunrise_sim::mobs::armadillo::load_live_brain(
+                            slot,
+                            &mut old,
+                            !unreadable_brain,
+                            &tag,
+                        );
+                    }
                     // Entity.load updates saved data on the existing entity; lastTradedPlayer survives a live NoAI edit.
                     if slot.species() == sunrise_sim::mobs::Species::Villager {
                         sunrise_sim::mobs::villager::ext_mut(slot).last_traded_player =
@@ -313,13 +321,6 @@ impl crate::game::ServerGame<'_> {
                     slot.extra.vehicle_body = old.extra.vehicle_body;
                     slot.extra.boarding_cooldown = old.extra.boarding_cooldown;
                     slot.rider = old.rider;
-                    // Runtime-only state (AI, animation) carries over.
-                    // Reset saved armadillo sensors from the resident random.
-                    if slot.species() == sunrise_sim::mobs::Species::Armadillo
-                        && tag.get("Brain").is_some()
-                    {
-                        sunrise_sim::mobs::armadillo::delay_sensors(slot);
-                    }
                     // The anger's sounds and alerts, and a bear's stand, are runtime state.
                     if matches!(
                         slot.species(),
