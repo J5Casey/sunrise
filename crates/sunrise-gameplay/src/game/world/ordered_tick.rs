@@ -456,7 +456,11 @@ impl crate::game::ServerGame<'_> {
 
     /// `rideTick`'s end: the vehicle positions the passenger it just ticked.
     fn ride_tick_leave(&mut self, lp: Lp<'_>, vehicle: ServerOccupant, at: ServerOccupant) {
+        let from = self.rider_position(lp, at);
         self.position_passenger(lp, vehicle, at);
+        if let Some(from) = from {
+            self.riding_stats(lp, at, from);
+        }
         self.turn_boat_mob(lp, vehicle, at);
     }
 
