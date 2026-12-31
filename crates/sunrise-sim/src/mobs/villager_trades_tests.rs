@@ -90,7 +90,7 @@ fn displayed_trade_items_have_no_drop_chance_and_clear_restores_it() {
 #[test]
 #[ignore = "daily"]
 fn a_work_step_asks_for_offers_not_made_yet() {
-    let ran = super::super::world::with_test_world(&[], |world, types| {
+    super::super::world::with_prepared_test_world(&[], |world, types| {
         let mut w = world.clone();
         w.game_time = 13000;
         let asked = |trade: Option<Trader>| {
@@ -147,5 +147,4 @@ fn a_work_step_asks_for_offers_not_made_yet() {
         assert_eq!(asked(unmade(10000, 2)), None);
         assert_eq!(asked(Some(Trader::default())), None);
     });
-    assert!(ran, "vanilla data is missing");
 }
