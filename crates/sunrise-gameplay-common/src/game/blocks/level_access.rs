@@ -1396,6 +1396,10 @@ impl LevelAccess for GameLevel<'_> {
     fn is_loaded(&self, pos: BlockPos) -> bool {
         self.world.loaded(pos.x, pos.z)
     }
+    fn load_chunk_at(&mut self, ticks: &mut Ticks, pos: BlockPos) {
+        // Refused while generation is paused or stopped: the update then reads an unloaded block.
+        let _ = self.native_load_chunk(ticks, [pos.x >> 4, pos.z >> 4]);
+    }
     #[inline]
     fn min_y(&self) -> i32 {
         self.world.shape.min_y

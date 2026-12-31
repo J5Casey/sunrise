@@ -171,6 +171,9 @@ mod state_change_tests;
 mod survive_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "tests/update_chunk_loads.rs"]
+mod update_chunk_loads_tests;
 
 pub use bonemeal::{BonemealCheck, TemplateSettings};
 pub use buckets::{
@@ -494,6 +497,9 @@ pub enum LevelEvent {
         old: BlockStateId,
         new: BlockStateId,
     },
+    /// Chunks came in during a write, loaded by a mod from the level's write host or by a
+    /// neighbour update (`LevelAccess::load_chunk_at`): the server tells the mods of them.
+    ChunksLoaded,
 }
 
 /// What spreads from one block to another (`LevelAccess::allow_spread`).
@@ -830,6 +836,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn neighbor_notify(&self, _pos: BlockPos, _skipped: Option<Direction>) -> bool {
         false
     }
+    /// Loads the chunk of `pos` for a neighbour or shape update about to read the block there
+    /// (as a block read in vanilla does), registering the chunk's ticks in `ticks`; asked only
+    /// when it is not loaded. The default loads nothing, as a client level.
+    fn load_chunk_at(&mut self, _ticks: &mut Ticks, _pos: BlockPos) {}
     /// Observe `BlockState.handleNeighborChanged` before the block handles it,
     /// with the level's `ticks`, as vanilla's `neighborChanged` gets the level
     /// itself: a diode schedules its tick there, and `RedstoneLampBlock` sets its
