@@ -635,6 +635,7 @@ struct BlockFile {
     properties: BlockProperties,
     shapes: Option<BlockShapes>,
     collision_shapes: Option<BlockShapes>,
+    support_shapes: Option<BlockShapes>,
     #[serde(default)]
     outline_context_shapes: BTreeMap<ShapeEntityKind, BlockShapes>,
     #[serde(default)]
@@ -750,6 +751,8 @@ pub struct Block {
     pub properties: BlockProperties,
     pub shapes: Option<BlockShapes>,
     pub collision_shapes: Option<BlockShapes>,
+    /// `getBlockSupportShape`, over the template class's own; without it support follows the collision shape.
+    pub support_shapes: Option<BlockShapes>,
     /// Independent overrides for actual entity queries; omitted kinds use the defaults.
     pub outline_context_shapes: BTreeMap<ShapeEntityKind, BlockShapes>,
     pub collision_context_shapes: BTreeMap<ShapeEntityKind, BlockShapes>,
@@ -2122,6 +2125,7 @@ impl Content {
                 properties: file.properties,
                 shapes: file.shapes,
                 collision_shapes: file.collision_shapes,
+                support_shapes: file.support_shapes,
                 outline_context_shapes: file.outline_context_shapes,
                 collision_context_shapes: file.collision_context_shapes,
                 interaction_shapes: file.interaction_shapes,
@@ -2670,6 +2674,7 @@ fn check_block(file: &Block) -> Result<(), String> {
         .shapes
         .iter()
         .chain(file.collision_shapes.iter())
+        .chain(file.support_shapes.iter())
         .chain(file.outline_context_shapes.values())
         .chain(file.collision_context_shapes.values())
         .chain(file.interaction_shapes.iter())
@@ -3126,17 +3131,18 @@ capabilities = ["registries"]
         ] {
             let shapes: BlockShapes = serde_json::from_str(value).unwrap();
             assert!(shapes.check().is_err(), "{value}");
-            let declaration =
-                format!(r#"{{"template":"minecraft:stone","collision_shapes":{value}}}"#);
-            assert!(
-                smod(
-                    "bad-collision",
-                    MANIFEST_TEXT,
-                    &[("data/ruby/sunrise/block/a.json", declaration.as_bytes(),)]
-                )
-                .is_err(),
-                "{value}"
-            );
+            for field in ["collision_shapes", "support_shapes"] {
+                let declaration = format!(r#"{{"template":"minecraft:stone","{field}":{value}}}"#);
+                assert!(
+                    smod(
+                        "bad-shape-table",
+                        MANIFEST_TEXT,
+                        &[("data/ruby/sunrise/block/a.json", declaration.as_bytes(),)]
+                    )
+                    .is_err(),
+                    "{field}: {value}"
+                );
+            }
         }
         let many = BlockShapes(StateValues {
             property: String::new(),
@@ -3599,6 +3605,7 @@ capabilities = ["registries"]
                 template: "minecraft:iron_block".into(),
                 shapes: None,
                 collision_shapes: None,
+                support_shapes: None,
                 outline_context_shapes: BTreeMap::new(),
                 collision_context_shapes: BTreeMap::new(),
                 interaction_shapes: None,

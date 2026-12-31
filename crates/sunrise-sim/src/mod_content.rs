@@ -33,7 +33,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
-use sunrise_core::geometry::{Aabb, Axis, ShapeOp, Vec3, VoxelShape};
+use sunrise_core::geometry::{Aabb, Axis, Direction, ShapeOp, Vec3, VoxelShape};
 use sunrise_core::{
     nbt,
     nbt::{Compound, JavaString, Limits, Tag},
@@ -49,7 +49,10 @@ use sunrise_mod_package::manifest::{
 use sunrise_world::{
     block_collision::ScaffoldingCollision,
     block_properties::BlockDefinitionProperties,
+    block_support::sturdy_bits,
+    dynamic_support::scaffolding_stable_shape,
     fluid::{FluidKind, FluidState},
+    level::data::state_flags,
     worldgen::additions::{self, Addition},
 };
 
@@ -960,19 +963,20 @@ fn tables(base: &Path, plan: &Plan, overlay: &Overlay<'_>, jobs: &[(&str, u64)])
                 .map_err(|e| format!("{name}: {e}"))?;
             plan.nbt(&mut named.tag);
             if name == "cached-collision.nbt" || name == "worldgen/blocks/cached-collision.nbt" {
-                plan.declared_shapes(&mut named.tag, true)?;
-                plan.published_states(&mut named.tag)?;
+                plan.declared_shapes(&mut named.tag, ShapeTable::Collision)?;
+                plan.published_states(&mut named.tag, ShapeTable::Collision)?;
                 plan.scaffolding_states(&mut named.tag)?;
             } else if name == "worldgen/blocks/cached-support.nbt" {
-                plan.published_states(&mut named.tag)?;
+                plan.declared_shapes(&mut named.tag, ShapeTable::Support)?;
+                plan.published_states(&mut named.tag, ShapeTable::Support)?;
             } else if name == "occlusion.nbt" {
-                plan.declared_shapes(&mut named.tag, false)?;
+                plan.declared_shapes(&mut named.tag, ShapeTable::Occlusion)?;
             } else if name == "worldgen/blocks/block-properties.nbt" {
                 let occlusion = named
                     .tag
                     .get_mut("occlusion")
                     .ok_or("block properties have no occlusion")?;
-                plan.declared_shapes(occlusion, false)?;
+                plan.declared_shapes(occlusion, ShapeTable::Occlusion)?;
             }
             nbt::write_named(&named, Limits::tables()).map_err(|e| format!("{name}: {e}"))?
         };
