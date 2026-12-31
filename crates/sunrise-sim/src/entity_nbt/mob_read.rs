@@ -48,7 +48,10 @@ fn mob_from_nbt_at(
         Tag::Compound(saved) => saved,
         _ => &empty,
     });
-    let mut m = if authoritative {
+    let live_armadillo = live.filter(|m| m.species() == crate::mobs::Species::Armadillo);
+    let mut m = if let Some(live) = live_armadillo {
+        Mob::armadillo_live_load(live, yaw)
+    } else if authoritative {
         Mob::with_random(kind, yaw, random)
     } else {
         Mob::remote_with_random(kind, yaw, random)
@@ -742,14 +745,17 @@ fn mob_from_nbt_at(
         let scute_time = number(tag.get("scute_time")).map(|t| t as i32);
         crate::mobs::armadillo::load(
             &mut m,
-            matches!(
-                tag.get("Brain").and_then(|brain| brain.get("memories")),
-                Some(Tag::Compound(_))
-            ),
+            live_armadillo.is_none()
+                && matches!(
+                    tag.get("Brain").and_then(|brain| brain.get("memories")),
+                    Some(Tag::Compound(_))
+                ),
             state.as_deref(),
             scute_time,
         );
-        restore_armadillo_memories(&mut m, tag);
+        if live_armadillo.is_none() {
+            restore_armadillo_memories(&mut m, tag);
+        }
     }
     if m.species() == crate::mobs::Species::Ravager {
         m.extra.counter = number(tag.get("AttackTick")).unwrap_or(0) as i32;

@@ -4305,6 +4305,9 @@ fn write_axolotl_memories(m: &Mob, map: &mut EntityTagWriter) {
 }
 
 fn write_armadillo_memories(m: &Mob, map: &mut EntityTagWriter) {
+    // Brain.pack writes the registered memories that have a codec. Start from
+    // those slots so old saves cannot keep a runtime-only memory through a load.
+    map.remove_str("Brain");
     let mm = m.extra.animal_brain.as_deref().map(|b| &b.mem);
     write_owned_brain_memories(
         map,
@@ -4327,15 +4330,11 @@ fn write_armadillo_memories(m: &Mob, map: &mut EntityTagWriter) {
                 "minecraft:gaze_cooldown_ticks",
                 mm.and_then(|m| pack_brain_memory(&m.gaze_cooldown_ticks, Tag::Int)),
             ),
-            (
-                "minecraft:cant_reach_walk_target_since",
-                mm.and_then(|m| pack_brain_memory(&m.cant_reach_walk_target_since, Tag::Long)),
-            ),
         ],
     );
 }
 
-fn restore_armadillo_memories(m: &mut Mob, tag: &Tag) {
+pub(crate) fn restore_armadillo_memories(m: &mut Mob, tag: &Tag) {
     let Some(b) = m.extra.animal_brain.as_deref_mut() else {
         return;
     };
@@ -4367,11 +4366,6 @@ fn restore_armadillo_memories(m: &mut Mob, tag: &Tag) {
     ] {
         unpack_brain_memory(slot, memory(key), |v| number(v).map(|n| n as i32));
     }
-    unpack_brain_memory(
-        &mut b.mem.cant_reach_walk_target_since,
-        memory("minecraft:cant_reach_walk_target_since"),
-        number,
-    );
     m.ai.panicking = b.mem.is_panicking.present();
 }
 

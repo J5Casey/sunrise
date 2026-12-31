@@ -70,12 +70,11 @@ pub fn load(m: &mut Mob, brain: bool, state: Option<&str>, scute_time: Option<i3
 
 /// A live load rebuilds a decoded brain from the resident entity's random.
 /// An unreadable brain leaves its current memories and sensor schedule in place.
-pub fn load_live_brain(m: &mut Mob, old: &mut Mob, decoded: bool) {
+pub fn load_live_brain(m: &mut Mob, old: &mut Mob, decoded: bool, tag: &sunrise_core::nbt::Tag) {
     m.staged_parts = std::mem::take(&mut old.staged_parts);
     if decoded {
-        let memories = std::mem::take(super::animal_brain::mem(m));
         super::animal_brain::init_armadillo(m);
-        *super::animal_brain::mem(m) = memories;
+        crate::entity_nbt::restore_armadillo_memories(m, tag);
         old.ai.panicking = super::animal_brain::is_panicking(m);
     } else {
         m.extra.animal_brain = old.extra.animal_brain.take();

@@ -298,6 +298,7 @@ impl crate::game::ServerGame<'_> {
                             slot,
                             &mut old,
                             !unreadable_brain,
+                            &tag,
                         );
                     }
                     // Entity.load updates saved data on the existing entity; lastTradedPlayer survives a live NoAI edit.

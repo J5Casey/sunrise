@@ -4018,6 +4018,20 @@ impl Mob {
     }
     /// [`Self::remote`] with its own random: a client's copy seeds it with [`entity_random`] from its id and first position.
     pub fn remote_with_random(kind: Arc<MobType>, yaw: f32, random: LegacyRandom) -> Self {
+        let mut mob = Self::without_registered_ai(kind, yaw, random);
+        ai::register(&mut mob);
+        mob
+    }
+
+    /// Decode an armadillo's live NBT without constructing a second entity's brain.
+    /// The data command keeps the resident selectors and installs only a decoded brain.
+    pub(crate) fn armadillo_live_load(live: &Self, yaw: f32) -> Self {
+        let mut mob = Self::without_registered_ai(live.kind.clone(), yaw, live.random.clone());
+        mob.extra.egg_time = live.extra.egg_time;
+        mob
+    }
+
+    fn without_registered_ai(kind: Arc<MobType>, yaw: f32, random: LegacyRandom) -> Self {
         let mut mob = Self {
             attachment_lifetime: Default::default(),
             previous: Vec3::ZERO,
@@ -4126,7 +4140,6 @@ impl Mob {
         mob.extra.explosion_radius = 3;
         // The PathNavigation constructor: the base follow range.
         mob.ai.nav.max_visited_nodes = (mob.kind.follow_range * 16.0).floor() as i32;
-        ai::register(&mut mob);
         mob
     }
     /// `Mob.canPickUpLoot`, with the overrides: an allay that holds
