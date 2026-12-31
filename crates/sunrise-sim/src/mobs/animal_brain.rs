@@ -3185,7 +3185,7 @@ fn who(w: Who) -> String {
 fn tracker(t: &Tracker) -> String {
     match t {
         Tracker::Entity { who: e, .. } => who(*e),
-        Tracker::Item { drop, .. } => format!("e{}", drop.id.get()),
+        Tracker::Item { drop, .. } => format!("e{}", drop.id().get()),
         Tracker::Block(p) => pos(*p),
     }
 }

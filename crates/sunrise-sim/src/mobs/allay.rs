@@ -433,7 +433,7 @@ impl Goal for Deliver {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        inventory(m).is_some() && wanted_position(m, cx.w).is_none() && deposit(m, cx).is_some()
+        inventory(m).is_some() && deposit(m, cx).is_some()
     }
     #[inline]
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {

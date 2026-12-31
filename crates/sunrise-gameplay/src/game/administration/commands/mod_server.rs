@@ -2426,9 +2426,6 @@ impl crate::game::ServerGame<'_> {
             .store
             .base(key)
             .and_then(|base| store_family(base.kind));
-        if family == Some(sunrise_sim::store::family::Family::Item) {
-            self.remember_item_departure(lp, key);
-        }
         let removed = self
             .edit_server(lp)
             .remove(key, sunrise_sim::store::base::RemovalReason::Killed)

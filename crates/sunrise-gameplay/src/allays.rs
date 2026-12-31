@@ -53,7 +53,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
         if !level.was_ticked(key) {
             continue;
         }
-        let (id, loots, no_ai, reach, seeking) = {
+        let (id, loots, no_ai, reach) = {
             let p = level.parts();
             let Some(r) = mob_read(p.mobs, p.store, key) else {
                 continue;
@@ -66,7 +66,6 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                 r.mob.can_pick_up_loot(),
                 r.synced.no_ai(),
                 allay::pickup_reach(r.mob.bounds(r.base)),
-                allay::wanted_item(r.mob).is_some(),
             )
         };
         // Mob.aiStep takes each eligible drop from one level-order list.
@@ -121,7 +120,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                 }
             }
         }
-        if !no_ai && !seeking && !took_item {
+        if !no_ai && !took_item {
             allay_deliver(level, key);
         }
     }

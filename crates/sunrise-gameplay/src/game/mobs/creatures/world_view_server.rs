@@ -14,10 +14,10 @@ use sunrise_world::registry::BlockRegistry;
 impl SideLevel for crate::game::server_side::ServerAtRef<'_, '_> {
     fn dropped_items(&self) -> Option<sunrise_sim::mobs::item_sensor::DroppedItems<'_>> {
         let lv = &self.lp.common.lv;
-        Some(
-            sunrise_sim::mobs::item_sensor::DroppedItems::new(&lv.store, &lv.bodies.items)
-                .with_tracks(&lv.bodies.item_tracks),
-        )
+        Some(sunrise_sim::mobs::item_sensor::DroppedItems::new(
+            &lv.store,
+            &lv.bodies.items,
+        ))
     }
 
     fn is_raining_at(&self, world: &World, pos: BlockPos) -> bool {
