@@ -2435,7 +2435,7 @@ mod avoid_entity_targeting_tests {
     #[test]
     #[ignore = "daily"]
     fn the_speed_follows_the_threat_as_it_moves() {
-        let ran = with_test_world(&[], |w, types| {
+        crate::mobs::world::with_prepared_test_world(&[], |w, types| {
             let mob = |id, name: &str, z| {
                 let kind = Arc::new(types.types[name].clone());
                 TestMob::new(id, kind, Vec3::new(0.5, 64.0, z), 0.0)
@@ -2475,7 +2475,6 @@ mod avoid_entity_targeting_tests {
                 assert_eq!(m.ai.nav.speed_modifier, speed, "cat at {cat:?}");
             }
         });
-        assert!(ran, "vanilla data is missing");
     }
 
     /// `Sensing.hasLineOfSight`: the player is ten blocks away, well inside the
