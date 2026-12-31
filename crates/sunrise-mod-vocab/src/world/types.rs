@@ -2436,8 +2436,9 @@ pub trait LevelWriteHost: LevelTicksHost + LevelRandomHost {
     /// queue in order with the caller's. A mod block entity starts with the data its
     /// `block_entity` hook gives, which gets this level. True when the block changed; false off an
     /// authoritative server, for a position that is not loaded or outside the build height, an
-    /// invalid state, or the state it already is. It never loads a chunk: call
-    /// [`load_chunk`](Self::load_chunk) first.
+    /// invalid state, or the state it already is. It never loads the chunk of `pos`: call
+    /// [`load_chunk`](Self::load_chunk) first. Its neighbour and shape updates load the chunks
+    /// they reach, as vanilla's do.
     fn set_block(&mut self, _pos: [i32; 3], _state: BlockState, _flags: BlockUpdateFlags) -> bool {
         unimplemented!("LevelWriteHost::set_block")
     }

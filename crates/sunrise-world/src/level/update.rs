@@ -155,6 +155,14 @@ pub(crate) struct NeighborUpdater {
 }
 
 impl Update {
+    /// The block whose state `runNext` reads from the level; None when the update brings it.
+    fn read_pos(&self) -> Option<BlockPos> {
+        match *self {
+            Self::Shape { pos, .. } | Self::Simple { pos, .. } => Some(pos),
+            Self::Full { .. } => None,
+            Self::Multi { source, index, .. } => Some(rel(source, UPDATE_ORDER[index])),
+        }
+    }
     /// `runNext`: the update to execute now and whether more remain.
     fn next(&mut self, level: &mut (impl LevelAccess + ?Sized)) -> (Step, bool) {
         match *self {
@@ -882,7 +890,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             limit,
         });
     }
-    fn add_and_run(&mut self, mut update: Update) {
+    fn add_and_run(&mut self, update: Update) {
         let updater = &mut self.ticks.updater;
         let queued = updater.count;
         updater.count += 1;
@@ -894,16 +902,12 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         // One run is one cascade; the wire cache lives exactly as long.
         self.ticks.wire_graph.begin();
-        let (step, more) = update.next(self.level);
-        self.execute(step);
-        if more {
-            self.ticks.updater.stack.push(update);
-        }
+        self.run_next(update);
         self.run_updates();
         self.ticks.wire_graph.end();
     }
     /// Whether an update of the six neighbours of `pos` that runs now does nothing: every one's
-    /// block ignores it and nothing listens.
+    /// block is loaded and ignores it, and nothing listens.
     fn neighbors_ignore(
         &self,
         pos: BlockPos,
@@ -917,7 +921,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             let ignores = ignored == Some(state) || ignores(self, state);
             ignored = Some(state);
             ignores
-        })
+        }) && self.neighbors_loaded(pos)
+    }
+    fn neighbors_loaded(&self, pos: BlockPos) -> bool {
+        let chunk = pos.chunk();
+        self.level.is_loaded(pos)
+            && HORIZONTAL.into_iter().all(|direction| {
+                let neighbour = rel(pos, direction);
+                neighbour.chunk() == chunk || self.level.is_loaded(neighbour)
+            })
     }
     fn run_updates(&mut self) {
         loop {
@@ -928,14 +940,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             while let Some(update) = updater.added.pop() {
                 updater.stack.push(update);
             }
-            while let Some(top) = self.ticks.updater.stack.last_mut() {
-                let (step, more) = top.next(self.level);
-                self.execute(step);
-                if !more {
-                    self.ticks.updater.stack.pop();
-                    break;
-                }
-                if !self.ticks.updater.added.is_empty() {
+            while let Some(update) = self.ticks.updater.stack.pop() {
+                if !self.run_next(update) || !self.ticks.updater.added.is_empty() {
                     break;
                 }
             }
@@ -947,6 +953,22 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         updater.stack.clear();
         updater.added.clear();
         updater.count = 0;
+    }
+    /// `runNext` of `update`, which goes back on the stack while more of it remains; true then.
+    /// The block read loads its chunk, inside the level's bounds.
+    fn run_next(&mut self, mut update: Update) -> bool {
+        if let Some(pos) = update.read_pos()
+            && !self.level.is_loaded(pos)
+            && self.is_in_valid_bounds(pos)
+        {
+            self.level.load_chunk_at(self.ticks, pos);
+        }
+        let (step, more) = update.next(self.level);
+        self.execute(step);
+        if more {
+            self.ticks.updater.stack.push(update);
+        }
+        more
     }
     fn execute(&mut self, step: Step) {
         match step {

@@ -44,6 +44,12 @@ const LAMP: [i32; 3] = [COLUMN[0] * 16 + 5, 200, COLUMN[1] * 16 + 5];
 const SOURCE: [i32; 3] = [LAMP[0] + 1, LAMP[1], LAMP[2]];
 /// Stone a piston was moving when the chunk was saved.
 const MOVING: [i32; 3] = [COLUMN[0] * 16 + 9, 150, COLUMN[1] * 16 + 9];
+/// The saved chunks east of `COLUMN`, more than its load brings in with it. Each has a lit lamp and
+/// a fence at its west edge and a redstone block at its east edge, beside the next one's lamp.
+const ROW: std::ops::RangeInclusive<i32> = COLUMN[0] + 1..=COLUMN[0] + 12;
+const EDGE_Z: i32 = COLUMN[1] * 16 + 5;
+const LAMP_Y: i32 = 210;
+const FENCE_Y: i32 = 220;
 
 thread_local! {
     /// Each `chunk_load` heard: its chunk, and whether it was resident.
@@ -101,7 +107,7 @@ fn at([x, y, z]: [i32; 3]) -> BlockPos {
 }
 
 /// A server level that streams from a save holding `COLUMN`: the lamp, its source, one saved
-/// water tick, delay 7, and the moving piston.
+/// water tick, delay 7, and the moving piston, and the chunks of `ROW`.
 fn with_saved_lamp(name: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn, SavedTick)) {
     // The fixture publishes process-wide worldgen tables: a child process of its own.
     if run_fresh_cases(
@@ -160,7 +166,16 @@ fn with_saved_lamp(name: &str, test: impl FnOnce(&mut ServerGame<'_>, &mut Serve
                     block_entities: vec![game.moving_piston_to_nbt(at(MOVING), &piston)],
                     ..Default::default()
                 }));
-                save.save(&[Arc::new(chunk)], registry, biomes).unwrap();
+                let fence = registry.default_state("minecraft:oak_fence").unwrap();
+                let mut chunks = vec![Arc::new(chunk)];
+                for x in ROW {
+                    let mut next = Chunk::with_layout(x, COLUMN[1], lp.common.lv.world.layout());
+                    next.set(0, LAMP_Y, EDGE_Z & 15, lit.0);
+                    next.set(0, FENCE_Y, EDGE_Z & 15, fence.0);
+                    next.set(15, LAMP_Y, EDGE_Z & 15, source.0);
+                    chunks.push(Arc::new(next));
+                }
+                save.save(&chunks, registry, biomes).unwrap();
                 let mut streaming = ChunkStreamer::new(
                     Arc::new(Persistent {
                         inner: Arc::new(TestTerrain::new(registry, biomes).unwrap()),
@@ -189,16 +204,20 @@ fn in_hook<R>(
     game.with_level(lp, |_, level, ticks| f(&mut LevelTicks::new(level, ticks)))
 }
 
-/// The lamp's queued turn-off ticks.
-fn lamp_ticks(lp: &ServerTurn) -> usize {
+/// The queued turn-off ticks of the lamp at `lamp`.
+fn ticks_at(lp: &ServerTurn, lamp: [i32; 3]) -> usize {
     lp.common
         .lv
         .block_ticks
         .blocks
-        .chunk(chunk_pos())
+        .chunk(at(lamp).chunk())
         .map_or(0, |ticks| {
-            ticks.queued().iter().filter(|t| t.pos == at(LAMP)).count()
+            ticks.queued().iter().filter(|t| t.pos == at(lamp)).count()
         })
+}
+
+fn lamp_ticks(lp: &ServerTurn) -> usize {
+    ticks_at(lp, LAMP)
 }
 
 fn lamp_lit(game: &ServerGame<'_>, lp: &ServerTurn) -> bool {
@@ -280,6 +299,73 @@ fn a_lamp_unpowered_right_after_a_level_hook_loads_its_chunk_keeps_its_tick() {
                 game.tick_server(lp, false).unwrap();
             }
             assert!(!lamp_lit(game, lp));
+        },
+    );
+}
+
+/// Loads `COLUMN`, then runs `change` with the x of the first block past the chunks that came in,
+/// and `test` once the chunk of that block, which `change` wrote beside, is loaded.
+fn write_beside_an_unloaded_chunk(
+    name: &str,
+    change: impl FnOnce(&mut dyn LevelWriteHost, i32) -> bool,
+    test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn, i32),
+) {
+    with_saved_lamp(name, |game, lp, _| {
+        assert_eq!(in_hook(game, lp, |level| level.load_chunk(COLUMN)), Ok(()));
+        game.server_process_level_events(lp).unwrap();
+        heard();
+        let out = in_hook(game, lp, |level| {
+            let out = ROW
+                .map(|chunk| chunk * 16)
+                .find(|&x| !level.is_loaded([x, LAMP_Y, EDGE_Z]))
+                .expect("a chunk of the row past the load");
+            assert!(
+                out > *ROW.start() * 16,
+                "the write is in a chunk of the row"
+            );
+            assert!(change(level, out));
+            assert!(
+                level.is_loaded([out, LAMP_Y, EDGE_Z]),
+                "the update loaded it"
+            );
+            out
+        });
+        test(game, lp, out);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_neighbour_update_loads_the_unloaded_chunk_it_reaches() {
+    write_beside_an_unloaded_chunk(
+        "a_neighbour_update_loads_the_unloaded_chunk_it_reaches",
+        |level, out| {
+            let air = level.block_state_id("minecraft:air").unwrap();
+            let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::KNOWN_SHAPE;
+            level.set_block([out - 1, LAMP_Y, EDGE_Z], air, flags)
+        },
+        |game, lp, out| {
+            let lamp = [out, LAMP_Y, EDGE_Z];
+            assert_eq!(ticks_at(lp, lamp), 1, "the lamp's turn-off");
+            game.server_process_level_events(lp).unwrap();
+            assert!(heard().contains(&([out >> 4, COLUMN[1]], true)), "resident");
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_shape_update_loads_the_unloaded_chunk_it_reaches() {
+    write_beside_an_unloaded_chunk(
+        "a_shape_update_loads_the_unloaded_chunk_it_reaches",
+        |level, out| {
+            let stone = level.block_state_id("minecraft:stone").unwrap();
+            level.set_block([out - 1, FENCE_Y, EDGE_Z], stone, BlockUpdateFlags::CLIENTS)
+        },
+        |game, lp, out| {
+            let fence = lp.common.lv.world.block(out, FENCE_Y, EDGE_Z);
+            let fence = game.pack.assets.registry.state(fence).unwrap();
+            assert_eq!(fence.properties.get("west").unwrap(), "true");
         },
     );
 }
