@@ -202,6 +202,20 @@ impl LoadedCraftingRecipe {
         self.recipe.remaining_items(context, grid)
     }
 
+    /// Whether a brewing kind's value brews this bottle; false for another kind.
+    pub fn brews(&self, context: &dyn crate::LoopContext, input: &BrewingInput) -> bool {
+        self.recipe.brews(context, input)
+    }
+
+    /// What the bottle becomes once [`Self::brews`] answered true.
+    pub fn brew(
+        &self,
+        context: &dyn crate::LoopContext,
+        input: &BrewingInput,
+    ) -> Option<crate::ItemStack> {
+        self.recipe.brew(context, input)
+    }
+
     /// Match a smithing table's slots, then assemble: `None` when the recipe does not match
     /// or is not a smithing one, `Some(None)` when it matches and makes nothing.
     pub fn smith(
@@ -229,6 +243,12 @@ pub(super) trait RecipeDispatch: Send + Sync {
         _: &dyn CraftingRemainders,
         _: CraftingGrid,
     ) -> Option<Vec<Option<crate::ItemStack>>> {
+        None
+    }
+    fn brews(&self, _: &dyn crate::LoopContext, _: &BrewingInput) -> bool {
+        false
+    }
+    fn brew(&self, _: &dyn crate::LoopContext, _: &BrewingInput) -> Option<crate::ItemStack> {
         None
     }
     fn smith(
@@ -288,10 +308,11 @@ impl dyn Registrar + '_ {
         self.add_recipe_serializer(name, "minecraft:crafting", handler);
     }
 }
-/// Startup operations for crafting, smithing and read-only recipe serializers.
+/// Startup operations for crafting, smithing, brewing and read-only recipe serializers.
 pub trait RecipeSerializersRegistrar {
     /// Register the engine's native serializer owner for a recipe type.
-    /// Mods use `register_crafting_recipe_serializer`, `register_smithing_recipe_serializer` or
+    /// Mods use `register_crafting_recipe_serializer`, `register_smithing_recipe_serializer`,
+    /// `register_brewing_recipe_serializer` or
     /// `register_read_only_recipe_serializer` on `dyn Registrar` to supply a typed implementation.
     fn add_recipe_serializer(
         &mut self,
@@ -323,7 +344,10 @@ pub(crate) fn installed_crafting_recipe_kinds() -> Vec<String> {
 
 /// Whether the engine matches a mod's recipes of this vanilla recipe type.
 pub(crate) fn is_station_recipe_type(recipe_type: &str) -> bool {
-    matches!(recipe_type, "minecraft:crafting" | "minecraft:smithing")
+    matches!(
+        recipe_type,
+        "minecraft:crafting" | "minecraft:smithing" | "minecraft:brewing"
+    )
 }
 
 /// Resolve a serializer and its separately registered recipe type.

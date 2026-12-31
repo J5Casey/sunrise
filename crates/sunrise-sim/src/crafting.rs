@@ -1856,6 +1856,27 @@ impl ResolvedSources {
                 _ => None,
             })
     }
+    /// The mods' recipes of the type `minecraft:brewing`, each with the number of
+    /// [`Self::brewing_recipes`] registered before it.
+    pub(crate) fn mod_brewing_recipes(
+        &self,
+    ) -> impl Iterator<Item = (usize, &mod_kinds::ModRecipe)> {
+        let mut vanilla = 0;
+        self.recipes
+            .iter()
+            .filter_map(move |recipe| match &recipe.decoded {
+                DecodedRecipe::Brewing { .. } => {
+                    vanilla += 1;
+                    None
+                }
+                DecodedRecipe::Mod(_)
+                    if recipe.recipe_type.as_deref() == Some("minecraft:brewing") =>
+                {
+                    Some((vanilla, recipe.mod_recipe()?))
+                }
+                _ => None,
+            })
+    }
     /// The recipes under `root` and `overlay`, decoded once against `items` for
     /// `context`'s load. The pass's context carries the same resources' fluid
     /// tags, for the ingredient hooks' fluid ingredients.
