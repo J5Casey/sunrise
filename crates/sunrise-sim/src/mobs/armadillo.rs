@@ -68,6 +68,21 @@ pub fn load(m: &mut Mob, brain: bool, state: Option<&str>, scute_time: Option<i3
     }
 }
 
+/// A live load rebuilds a decoded brain from the resident entity's random.
+/// An unreadable brain leaves its current memories and sensor schedule in place.
+pub fn load_live_brain(m: &mut Mob, old: &mut Mob, decoded: bool) {
+    m.staged_parts = std::mem::take(&mut old.staged_parts);
+    if decoded {
+        let memories = std::mem::take(super::animal_brain::mem(m));
+        super::animal_brain::init_armadillo(m);
+        *super::animal_brain::mem(m) = memories;
+        old.ai.panicking = super::animal_brain::is_panicking(m);
+    } else {
+        m.extra.animal_brain = old.extra.animal_brain.take();
+        m.extra.armadillo.sensor = old.extra.armadillo.sensor;
+    }
+}
+
 /// The scare sensor's first delay is drawn after the other brain sensors.
 pub(super) fn delay_scare_sensor(m: &mut Mob) {
     m.extra.armadillo.sensor = m.random.next_int_bound(5).unwrap_or(0);
@@ -631,6 +646,64 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn an_armadillo_refuses_a_panicking_partner() {
+        use super::super::animal_brain::{init, mem, mem_ref};
+        let Some([mut a, mut b]) = real([[0.5, 64.0, 0.5], [2.5, 64.0, 0.5]]) else {
+            return;
+        };
+        a.extra.in_love = 600;
+        b.extra.in_love = 600;
+        a.random.set_seed(235);
+        init(&mut a, 235);
+        let partner = Some(Who::Mob(b.base.id.get()));
+        b.ai.panicking = true;
+        with_adult_in_sight(&b, |w| {
+            run_brain(&mut a, w, 2, |mob| {
+                assert_eq!(mem_ref(mob).unwrap().breed_target.value(), None);
+            });
+        });
+        b.ai.panicking = false;
+        with_adult_in_sight(&b, |w| {
+            run_brain(&mut a, w, 1, |_| {});
+            assert_eq!(mem(&mut a).breed_target.value(), partner);
+        });
+        b.ai.panicking = true;
+        with_adult_in_sight(&b, |w| {
+            run_brain(&mut a, w, 1, |_| {});
+            assert_eq!(mem(&mut a).breed_target.value(), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_burning_armadillo_panics_towards_water() {
+        use super::super::animal_brain::{Tracker, mem};
+        let Some([mut a]) = real([[0.5, 64.0, 0.5]]) else {
+            return;
+        };
+        a.base.fire_ticks = 80;
+        mem(&mut a).is_panicking.set(true);
+        crate::mobs::world::with_prepared_built_test_world(
+            &[],
+            |world, registry| {
+                world
+                    .chunks
+                    .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
+                let water = registry.default_state("minecraft:water").unwrap();
+                world.set(3, 64, 0, water).unwrap();
+            },
+            |w, _| {
+                run_brain(&mut a, w, 1, |_| {});
+                assert_eq!(
+                    mem(&mut a).walk_target.value().map(|walk| walk.target),
+                    Some(Tracker::Block([3, 64, 0])),
+                );
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn a_baby_armadillo_follows_an_adult() {
         // BabyFollowAdult(5..16, 1.25) in the idle activity.
         let Some([mut baby, adult]) = real([[0.5, 64.0, 0.5], [8.5, 64.0, 0.5]]) else {
@@ -788,6 +861,27 @@ mod tests {
         // (`onSyncedDataUpdated`), so the shell goes in again six ticks later.
         assert_eq!(back.extra.armadillo.in_state_ticks, 0);
         assert!(!hiding_in_shell(&back), "a reload restarts the roll");
+        super::super::animal_brain::mem(&mut ball)
+            .danger_detected_recently
+            .set_ttl(true, 52);
+        super::super::animal_brain::mem(&mut ball)
+            .gaze_cooldown_ticks
+            .set(203);
+        let saved = mob_to_nbt(
+            &ball,
+            &ball_base,
+            ball_synced.read(),
+            Some(&saved),
+            None,
+            |_| None,
+            &Default::default(),
+        );
+        let (_, mut reloaded, _) = mob_from_nbt(&saved, &types, 2, None).unwrap();
+        let memories = super::super::animal_brain::mem(&mut reloaded);
+        let danger = &memories.danger_detected_recently;
+        assert_eq!(danger.value(), Some(true));
+        assert_eq!(danger.ttl(), 52);
+        assert_eq!(memories.gaze_cooldown_ticks.value(), Some(203));
         // No state, or a name that is no state: `orElse(IDLE)`, full damage.
         for absent in [None, Some("sneaking")] {
             let (_, idle, _) = mob_from_nbt(&armadillo_tag(absent), &types, 3, None).unwrap();

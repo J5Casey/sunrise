@@ -742,10 +742,14 @@ fn mob_from_nbt_at(
         let scute_time = number(tag.get("scute_time")).map(|t| t as i32);
         crate::mobs::armadillo::load(
             &mut m,
-            tag.get("Brain").is_some(),
+            matches!(
+                tag.get("Brain").and_then(|brain| brain.get("memories")),
+                Some(Tag::Compound(_))
+            ),
             state.as_deref(),
             scute_time,
         );
+        restore_armadillo_memories(&mut m, tag);
     }
     if m.species() == crate::mobs::Species::Ravager {
         m.extra.counter = number(tag.get("AttackTick")).unwrap_or(0) as i32;

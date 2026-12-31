@@ -1871,8 +1871,7 @@ impl B {
                     && can_mate_with(m, cx.w, partner)
                     && visible_contains(m, cx.base, cx.w, partner)
                     && now <= *spawn_at
-                    && !is_panicking(m)
-                    && !partner_panicking(cx.w, partner);
+                    && !is_panicking(m);
                 if !ok {
                     self.do_stop(m, cx);
                     return;
@@ -2258,10 +2257,19 @@ fn compute_path(
     }
     false
 }
-/// `AnimalPanic.getPanicPos`: on land 5 blocks out and 4 up or down, or
-/// for a flyer the air and water around it ahead (water first when burning
-/// is not reproduced: no fire reaches these scenarios).
+/// `AnimalPanic.getPanicPos`: nearby water while burning, then a random
+/// position on land or in the air or water according to the mob's behavior.
 fn panic_pos(m: &mut Mob, base: &EntityBase, w: &MobWorld, fly: bool) -> Option<[f64; 3]> {
+    if m.is_on_fire(base)
+        && let Some([x, y, z]) = super::goals::look_for_panic_water(
+            w,
+            block_of(base.position()),
+            5,
+            sunrise_core::mth::ceil_f32(m.dims().0 as f32) == 2,
+        )
+    {
+        return Some([f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]);
+    }
     if fly {
         let view = m.view_vector(m.server_old());
         m.air_and_water_random_pos(base, w, 5, 4, 0, view[0], view[2])
@@ -2315,12 +2323,10 @@ fn can_mate_with(m: &Mob, w: &MobWorld, partner: Who) -> bool {
     let Some(s) = w.seen(id) else { return false };
     s.species == m.species()
         && s.in_love
+        && !s.panicking
         && m.extra.in_love > 0
         && (m.species() != Species::Sniffer
             || sniffer::can_mate_state(sniffer::state(m)) && sniffer::can_mate_state(s.variant))
-}
-fn partner_panicking(_w: &MobWorld, _partner: Who) -> bool {
-    false
 }
 /// `AnimalMakeLove.findValidBreedPartner`.
 fn breed_partner(m: &mut Mob, base: &EntityBase, w: &MobWorld) -> Option<Who> {
