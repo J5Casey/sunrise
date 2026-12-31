@@ -159,7 +159,6 @@ pub(super) fn bind_tags(items: &Items) -> sunrise_client::Result<TagGeneration> 
                     .map(|key| (key, id.clone()))
             })
             .collect(),
-        ..Default::default()
     };
     let rows = ordered(
         RowRegistry::ENTITY_TYPE,
