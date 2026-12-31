@@ -1003,7 +1003,7 @@ pub fn write_mob(
                     "CannotHunt".into(),
                     Tag::Byte(m.extra.piglin.cannot_hunt as i8),
                 );
-                crate::mobs::piglin::write_guarded_anger(m, map);
+                crate::mobs::piglin::write_memories(m, map);
                 // InventoryCarrier.writeInventoryToTag.
                 map.insert(
                     "Inventory".into(),
@@ -1263,6 +1263,7 @@ pub fn write_mob(
         // the state it is in, which is always written (`idle` when it is not
         // rolled up).
         "minecraft:armadillo" => {
+            write_armadillo_memories(m, map);
             map.insert(
                 "state".into(),
                 string(crate::mobs::armadillo::state_name(

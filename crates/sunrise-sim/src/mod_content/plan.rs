@@ -769,6 +769,7 @@ impl<'a> Plan<'a> {
             defaults,
             sounds,
             tabs,
+            aliases: mod_api::__private::registry_alias_declarations(),
         })
     }
 
@@ -1780,7 +1781,12 @@ impl<'a> Plan<'a> {
         let stack = |id: &str| J::Str(format!("{{count:1,id:\"{id}\"}}"));
         // Blocks' items are among `items` already.
         let new: Vec<&str> = self.items.iter().map(|i| i.rename.to.as_str()).collect();
-        let known = |id: &str| new.contains(&id) || self.vanilla_items.contains(id);
+        // The catalog reads an alias as its entry.
+        let alias = |id: &str| {
+            let mut aliases = self.aliases.iter();
+            aliases.any(|a| a.registry == AliasRegistry::Item && a.from == id)
+        };
+        let known = |id: &str| new.contains(&id) || self.vanilla_items.contains(id) || alias(id);
         let tab_id = |row: &J| row.get("id").and_then(J::as_str).unwrap_or("").to_owned();
         let file_tabs: Vec<&CreativeTab> = self
             .tabs
