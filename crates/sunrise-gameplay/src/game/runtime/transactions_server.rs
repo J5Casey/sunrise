@@ -236,11 +236,13 @@ fn apply_body_rows(
                 slots,
                 gear,
                 drop_chances,
+                persistent,
             } => {
                 if let Some(mob) = mob_mut(level, id, true) {
                     mob.extra.equipment = *slots;
                     mob.extra.gear = gear;
                     mob.extra.drop_chances = drop_chances;
+                    mob.persistent = persistent;
                 }
             }
             KeptEquipment::Stand(slots) => {

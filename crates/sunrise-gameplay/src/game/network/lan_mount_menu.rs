@@ -490,13 +490,15 @@ impl crate::game::ServerGame<'_> {
         if let Some(body) = body {
             m.extra.set_body_stack(body);
         }
-        // `setTheItem` never compares: a swap for an equal stack guarantees the drop too.
+        // `Mob.createEquipmentSlotContainer`: `setTheItem` marks both the guaranteed drop and
+        // `PersistenceRequired` for any non-empty stack, without comparing the previous stack.
         for (put, slot) in put.into_iter().zip([
             sunrise_items::equipment::SADDLE,
             sunrise_items::equipment::BODY,
         ]) {
             if put {
                 m.set_guaranteed_drop(slot);
+                m.persistent = true;
             }
         }
         if !items.is_empty() {

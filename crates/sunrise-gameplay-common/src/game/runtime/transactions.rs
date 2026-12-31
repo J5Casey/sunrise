@@ -1216,14 +1216,15 @@ pub struct KeptPlayer {
     pub carried: Option<ItemStack>,
 }
 
-/// The raw slots before the first write, with a mob's separate gear overlay and
-/// its drop chances, which an equip writes with the slot.
+/// The raw slots before the first write, with a mob's separate gear overlay,
+/// drop chances and persistence flag, which a mount equip writes with the slot.
 /// Projecting the slots here would bake the overlay into the resident stacks.
 pub enum KeptEquipment {
     Mob {
         slots: Box<Equipment>,
         gear: Option<Box<Gear>>,
         drop_chances: Option<Box<[f32; 8]>>,
+        persistent: bool,
     },
     Stand(Box<Equipment>),
 }
@@ -1820,7 +1821,7 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             journal.keep_equipment(
                 id,
                 &mob.extra.equipment,
-                Some((&mob.extra.gear, &mob.extra.drop_chances)),
+                Some((&mob.extra.gear, &mob.extra.drop_chances, mob.persistent)),
             );
         } else if let Some(stand) = level.bodies.armor_stands.get(entity) {
             journal.keep_equipment(id, &stand.equipment, None);

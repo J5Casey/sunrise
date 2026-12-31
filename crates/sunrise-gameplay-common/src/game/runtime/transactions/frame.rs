@@ -215,21 +215,22 @@ impl LevelJournal {
         self.mob_lengths.entry(id).or_insert(len);
     }
 
-    /// Keeps a resolved equipment row at its first write; `mob` (its gear overlay and
-    /// drop chances) is absent for a stand.
+    /// Keeps a resolved equipment row at its first write; `mob` (its gear overlay,
+    /// drop chances and persistence flag) is absent for a stand.
     pub fn keep_equipment(
         &mut self,
         id: u32,
         equipment: &Equipment,
-        mob: Option<(&Option<Box<Gear>>, &Option<Box<[f32; 8]>>)>,
+        mob: Option<(&Option<Box<Gear>>, &Option<Box<[f32; 8]>>, bool)>,
     ) {
         self.equipment.entry(id).or_insert_with(|| {
             let slots = Box::new(equipment.clone());
             match mob {
-                Some((gear, drop_chances)) => KeptEquipment::Mob {
+                Some((gear, drop_chances, persistent)) => KeptEquipment::Mob {
                     slots,
                     gear: gear.clone(),
                     drop_chances: drop_chances.clone(),
+                    persistent,
                 },
                 None => KeptEquipment::Stand(slots),
             }
