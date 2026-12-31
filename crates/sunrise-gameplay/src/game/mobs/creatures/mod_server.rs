@@ -3096,9 +3096,15 @@ impl crate::game::ServerGame<'_> {
                     } else {
                         SpawnSite::Finalizing(sunrise_sim::mobs::spawn_rules::Reason::MobSummoned)
                     };
-                    if let Some(mob) =
-                        self.create_mob_reason(lp, &kind, at, setup.persistent, site, None)
-                        && let Some(joined) = self.insert_spawned_mob(lp, mob)
+                    // `snapTo(pos, 0, 0)`: the yaw is given, not drawn from the level's random.
+                    if let Some(mob) = self.create_mob_reason(
+                        lp,
+                        &kind,
+                        at,
+                        setup.persistent,
+                        site,
+                        Some(setup.yaw),
+                    ) && let Some(joined) = self.insert_spawned_mob(lp, mob)
                     {
                         self.with_mob_turn(lp, joined.keys[0], |t| {
                             sunrise_gameplay_common::game::creatures::apply_setup(t, &setup);
