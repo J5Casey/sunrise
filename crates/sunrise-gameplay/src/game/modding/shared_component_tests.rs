@@ -285,7 +285,7 @@ fn a_quick_move_leaves_the_clicked_slot_the_shared_value_the_mod_set() {
     let test = |game: &mut crate::game::ServerGame<'_>, lp: &mut ServerTurn| {
         let key = mod_api::__private::item_key("minecraft:stone").unwrap();
         open_live_rules_fixture(game, lp, menu_type, vec![None; 9]);
-        let chest = BlockEntity::Chest(vec![None]);
+        let chest = BlockEntity::Chest(vec![None].into());
         lp.common.lv.world.block_entities.insert(LINKED, chest);
         let hub = &mut game.server.lan.as_mut().unwrap().hub;
         let window = hub
