@@ -990,7 +990,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn vexes_appear_in_the_middle_of_a_block() {
-        let ran = crate::mobs::world::with_test_world(&[], |w, _| {
+        crate::mobs::world::with_prepared_test_world(&[], |w, _| {
             let mut m = evoker(1);
             let mut test_level = crate::health::TestLevel::new(0);
             let mut events = Vec::new();
@@ -1012,7 +1012,6 @@ mod tests {
             }
             assert_eq!(vexes, 3);
         });
-        assert!(ran, "vanilla data is missing");
     }
 
     /// `SpellcasterIllager.tick`: two coloured particles at the hands while a
