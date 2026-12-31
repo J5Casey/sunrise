@@ -295,7 +295,15 @@ impl crate::game::ServerGame<'_> {
                     let keep_liked_player =
                         unreadable_brain && slot.species() == sunrise_sim::mobs::Species::Allay;
                     new.random = slot.random.clone();
-                    let old = std::mem::replace(slot, new);
+                    let mut old = std::mem::replace(slot, new);
+                    if slot.species() == sunrise_sim::mobs::Species::Armadillo {
+                        sunrise_sim::mobs::armadillo::load_live_brain(
+                            slot,
+                            &mut old,
+                            !unreadable_brain,
+                            &tag,
+                        );
+                    }
                     // Entity.load updates saved data on the existing entity; lastTradedPlayer survives a live NoAI edit.
                     if slot.species() == sunrise_sim::mobs::Species::Villager {
                         sunrise_sim::mobs::villager::ext_mut(slot).last_traded_player =
@@ -313,13 +321,6 @@ impl crate::game::ServerGame<'_> {
                     slot.extra.vehicle_body = old.extra.vehicle_body;
                     slot.extra.boarding_cooldown = old.extra.boarding_cooldown;
                     slot.rider = old.rider;
-                    // Runtime-only state (AI, animation) carries over.
-                    // Reset saved armadillo sensors from the resident random.
-                    if slot.species() == sunrise_sim::mobs::Species::Armadillo
-                        && tag.get("Brain").is_some()
-                    {
-                        sunrise_sim::mobs::armadillo::delay_sensors(slot);
-                    }
                     // The anger's sounds and alerts, and a bear's stand, are runtime state.
                     if matches!(
                         slot.species(),
@@ -1792,12 +1793,14 @@ impl crate::game::ServerGame<'_> {
                 if let Some(Tag::String(kind)) = own.as_ref().and_then(|own| own.get("id")) {
                     self.settle_block_fields(&kind.to_string_lossy(), &mut tag, Some(*p));
                 }
+                let key = (p[0], p[1], p[2]);
                 if self.set_pot_data(lp, *p, &tag).is_some() {
+                    self.output_signal_changed(lp, key);
                     return Ok(());
                 }
-                let key = (p[0], p[1], p[2]);
                 if let Some(changed) = self.load_comparator_output(lp, *p, &tag) {
                     changed.ok_or_else(|| err("commands.data.block.invalid", &[]))?;
+                    self.output_signal_changed(lp, key);
                     self.mark_block_entity_updated(lp, key);
                     return Ok(());
                 }
@@ -1828,6 +1831,7 @@ impl crate::game::ServerGame<'_> {
                     self.command_block_loaded(lp, key, was_auto);
                     // BlockDataAccessor.setData: setChanged and sendBlockUpdated(3),
                     // even when the block state itself stays the same.
+                    self.output_signal_changed(lp, key);
                     self.mark_block_entity_updated(lp, key);
                     let state = lp.common.lv.world.block(p[0], p[1], p[2]);
                     // Redraw what shows the block entity (signs, banners).
