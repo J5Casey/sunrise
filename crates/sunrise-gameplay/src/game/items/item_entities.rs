@@ -539,6 +539,18 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
+    /// Keep the final position for any brains that still hold this dropped item.
+    pub(in crate::game) fn remember_item_departure(
+        &self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+    ) {
+        let lv = &mut lp.common.lv;
+        if let Some(base) = lv.store.base(key) {
+            lv.bodies.item_tracks.record_departure(key, base.position());
+        }
+    }
+
     /// `Entity.discard` of the dropped item `key`: out of the store and its column, mods told.
     #[cfg_attr(not(feature = "state-digest"), allow(unused_variables))]
     pub(in crate::game) fn discard_item_body(
@@ -555,6 +567,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|b| !b.is_removed())?
             .id
             .get();
+        self.remember_item_departure(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         let item = lp.common.lv.bodies.items.remove(key)?;
         crate::game::record_departure!(lp.common.lv.dim(), id, "minecraft:item", Some(reason));

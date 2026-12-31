@@ -384,12 +384,20 @@ pub fn wants_item(m: &Mob, stack: &ItemStack) -> bool {
 
 /// The entity remembered by the last item scan.
 pub fn wanted_item(m: &Mob) -> Option<mod_api::EntityId> {
-    super::animal_brain::mem_ref(m)?.nearest_wanted_item.value()
+    Some(
+        super::animal_brain::mem_ref(m)?
+            .nearest_wanted_item
+            .get()?
+            .id,
+    )
 }
 
-fn wanted_position(m: &Mob, w: &MobWorld<'_>) -> Option<[f64; 3]> {
+/// The wanted item's current or final position until the next item scan.
+pub fn wanted_position(m: &Mob, w: &MobWorld<'_>) -> Option<[f64; 3]> {
     super::animal_brain::Tracker::Item {
-        id: wanted_item(m)?,
+        drop: super::animal_brain::mem_ref(m)?
+            .nearest_wanted_item
+            .value()?,
         eye: false,
     }
     .position(w)

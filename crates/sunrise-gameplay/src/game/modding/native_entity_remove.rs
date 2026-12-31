@@ -174,6 +174,11 @@ impl crate::game::ServerGame<'_> {
         // it removed; then the riding links are ended and the level is told.
         let mount = self.native_vehicle_id(lp, t);
         let key = resident_memory::resolve_target_key(&lp.common.lv.store, &t);
+        if matches!(t, Target::Item(_))
+            && let Some(key) = key
+        {
+            self.remember_item_departure(lp, key);
+        }
         self.with_store_and_persist(lp, |edit, persist| {
             resident_memory::mark_removal_pending(edit, persist, t, key);
         });

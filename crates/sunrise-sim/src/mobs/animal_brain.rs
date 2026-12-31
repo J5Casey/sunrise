@@ -12,6 +12,7 @@
 use super::{
     Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, Species, Who,
     brain::{Timed, living_near},
+    item_sensor::RememberedDrop,
     path::{Path, PathNode},
     sniffer,
 };
@@ -96,7 +97,7 @@ impl<T> Slot<Vec<T>> {
 
 /// `PositionTracker`: an entity (`EntityTracker`: at its eyes or feet, and
 /// whether its block is the one at its eyes) or a block (`BlockPosTracker`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Tracker {
     Entity {
         who: Who,
@@ -104,7 +105,7 @@ pub enum Tracker {
         block_eye: bool,
     },
     Item {
-        id: mod_api::EntityId,
+        drop: RememberedDrop,
         eye: bool,
     },
     Block([i32; 3]),
@@ -127,9 +128,8 @@ impl Tracker {
                     t.position.z,
                 ]
             }),
-            Tracker::Item { id, eye } => {
-                let (_, base) = w.side.dropped_items()?.by_id(id)?;
-                let mut at = base.position();
+            Tracker::Item { ref drop, eye } => {
+                let mut at = drop.position(w.side.dropped_items());
                 if eye {
                     at.y += crate::entities::ItemEntity::EYE_HEIGHT;
                 }
@@ -152,10 +152,7 @@ impl Tracker {
                     block_of(t.position)
                 }
             }),
-            Tracker::Item { id, .. } => {
-                let (_, base) = w.side.dropped_items()?.by_id(id)?;
-                Some(block_of(base.position()))
-            }
+            Tracker::Item { ref drop, .. } => Some(block_of(drop.position(w.side.dropped_items()))),
             Tracker::Block(p) => Some(p),
         }
     }
@@ -165,7 +162,7 @@ fn block_of(p: Vec3) -> [i32; 3] {
 }
 
 /// `WalkTarget`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WalkTarget {
     pub target: Tracker,
     pub speed: f32,
@@ -220,7 +217,7 @@ pub struct Memories {
     pub sniffer_happy: Slot<bool>,
     pub sniff_cooldown: Slot<()>,
     pub gaze_cooldown_ticks: Slot<i32>,
-    pub nearest_wanted_item: Slot<mod_api::EntityId>,
+    pub nearest_wanted_item: Slot<RememberedDrop>,
     pub transport_items_cooldown_ticks: Slot<i32>,
     pub nearest_attackable: Slot<Who>,
     pub attack_target: Slot<Who>,
@@ -787,7 +784,10 @@ pub(super) fn tick_sensors(
                     .side
                     .dropped_items()
                     .filter(|_| w.can_grief(base.id.get()))
-                    .and_then(|items| items.nearest_wanted(m, base, w, |stack| wants(m, w, stack)));
+                    .and_then(|items| {
+                        let id = items.nearest_wanted(m, base, w, |stack| wants(m, w, stack))?;
+                        items.remember(id)
+                    });
                 mem(m).nearest_wanted_item.set_opt(item);
             }
         }
@@ -2129,11 +2129,7 @@ fn tracker_visible(m: &mut Mob, base: &EntityBase, w: &MobWorld, t: Tracker) -> 
             w.target_info(who).is_some_and(|i| i.alive) && visible_contains(m, base, w, who)
         }
         // EntityTracker only checks the visible-living memory for living targets.
-        Tracker::Item { id, .. } => w
-            .side
-            .dropped_items()
-            .is_some_and(|items| items.by_id(id).is_some()),
-        Tracker::Block(_) => true,
+        Tracker::Item { .. } | Tracker::Block(_) => true,
     }
 }
 /// `MoveToTargetSink.reachedTarget`.
@@ -2208,7 +2204,7 @@ fn panic_pos(m: &mut Mob, base: &EntityBase, w: &MobWorld, fly: bool) -> Option<
 fn lock_gaze_and_walk(m: &mut Mob, partner: Who, speed: f32, close: i32) {
     let t = Tracker::entity(partner, true);
     let mm = mem(m);
-    mm.look_target.set(t);
+    mm.look_target.set(t.clone());
     mm.walk_target.set(WalkTarget {
         target: t,
         speed,
@@ -3186,11 +3182,11 @@ fn who(w: Who) -> String {
         Who::Mob(id) => format!("e{id}"),
     }
 }
-fn tracker(t: Tracker) -> String {
+fn tracker(t: &Tracker) -> String {
     match t {
-        Tracker::Entity { who: e, .. } => who(e),
-        Tracker::Item { id, .. } => format!("e{}", id.get()),
-        Tracker::Block(p) => pos(p),
+        Tracker::Entity { who: e, .. } => who(*e),
+        Tracker::Item { drop, .. } => format!("e{}", drop.id.get()),
+        Tracker::Block(p) => pos(*p),
     }
 }
 
@@ -3254,11 +3250,11 @@ pub fn describe(m: &Mob) -> Option<(String, String)> {
     );
     slot!("walk_target", mm.walk_target, |t: &WalkTarget| format!(
         "{}/{:x}/{}",
-        tracker(t.target),
+        tracker(&t.target),
         t.speed.to_bits(),
         t.close
     ));
-    slot!("look_target", mm.look_target, |t: &Tracker| tracker(*t));
+    slot!("look_target", mm.look_target, |t: &Tracker| tracker(t));
     slot!("breed_target", mm.breed_target, |e: &Who| who(*e));
     slot!("path", mm.path, |p: &Path| format!("path{}", pos(p.target)));
     slot!("hurt_by", mm.hurt_by, |_: &bool| "DamageSource".to_string());

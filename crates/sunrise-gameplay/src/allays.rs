@@ -3,7 +3,7 @@ use crate::mob_level::MobLevel;
 use sunrise_core::{geometry::Vec3, random::RandomSource};
 use sunrise_items::items::ItemStack;
 use sunrise_sim::{
-    mobs::{Species, allay, item_sensor::DroppedItems, mob_read},
+    mobs::{Species, allay, mob_read},
     store::key::EntityKey,
 };
 
@@ -53,7 +53,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
         if !level.was_ticked(key) {
             continue;
         }
-        let (id, loots, no_ai, reach, at) = {
+        let (id, loots, no_ai, reach, seeking) = {
             let p = level.parts();
             let Some(r) = mob_read(p.mobs, p.store, key) else {
                 continue;
@@ -66,62 +66,63 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                 r.mob.can_pick_up_loot(),
                 r.synced.no_ai(),
                 allay::pickup_reach(r.mob.bounds(r.base)),
-                r.base.position(),
+                allay::wanted_item(r.mob).is_some(),
             )
         };
-        // The body loots items in reach on its own, including under NoAI.
-        // The brain's remembered drop is only for seeking and following it.
-        let loots = loots && level.entity_grief(id, griefing);
-        let (pickup, still_seeking) = {
-            let p = level.parts();
-            let Some(m) = p.mobs.get(key) else {
-                continue;
-            };
-            let drops = DroppedItems::new(p.store, p.dropped);
-            let pickup = loots
-                .then(|| {
-                    p.dropped_in(reach)
-                        .into_iter()
-                        .filter_map(|key| {
-                            let (item, base) = drops.get(key)?;
-                            let pos = base.position();
-                            (item.pickup_delay == 0
-                                && reach.contains(pos)
-                                && allay::wants_item(m, &item.stack))
-                            .then_some((key, pos.distance_squared(at)))
-                        })
-                        .min_by(|a, b| a.1.total_cmp(&b.1))
-                        .map(|(key, _)| key)
-                })
-                .flatten();
-            let still_seeking = loots
-                && allay::wanted_item(m)
-                    .and_then(|id| drops.by_id(id))
-                    .is_some_and(|(item, _)| allay::wants_item(m, &item.stack));
-            (pickup, still_seeking)
-        };
-        let Some(item_key) = pickup else {
-            if !no_ai && !still_seeking {
-                allay_deliver(level, key);
+        // Mob.aiStep takes each eligible drop from one level-order list.
+        let mut took_item = false;
+        if loots && level.entity_grief(id, griefing) {
+            for item_key in level.parts().dropped_in(reach) {
+                let before = {
+                    let p = level.parts();
+                    let (Some(item), Some(m)) = (p.dropped.get(item_key), p.mobs.get(key)) else {
+                        continue;
+                    };
+                    if item.pickup_delay != 0
+                        || p.store.base(item_key).is_none_or(|base| base.is_removed())
+                        || !allay::wants_item(m, &item.stack)
+                    {
+                        continue;
+                    }
+                    item.clone()
+                };
+                // InventoryCarrier.pickUpItem credits the thrower before inserting the stack.
+                level.on_item_pickup(key, &before);
+                let taken = {
+                    let p = level.parts();
+                    let (Some(item), Some(m)) = (p.dropped.get(item_key), p.mobs.get_mut(key))
+                    else {
+                        continue;
+                    };
+                    if p.store.base(item_key).is_none_or(|base| base.is_removed())
+                        || item.stack_revision != before.stack_revision
+                        || !allay::wants_item(m, &item.stack)
+                    {
+                        continue;
+                    }
+                    let max = m.kind.inventory_stack_limit(&item.stack);
+                    m.extra.allay.as_mut().unwrap().add(item.stack.clone(), max)
+                };
+                if taken == 0 {
+                    continue;
+                }
+                took_item = true;
+                let mut packet_item = before;
+                packet_item.stack.count = taken;
+                level.take(id, item_key, &packet_item);
+                let Some(item) = level.parts().dropped.get_mut(item_key) else {
+                    continue;
+                };
+                item.stack.count -= taken;
+                if item.stack.count == 0 {
+                    level.discard_item(item_key);
+                } else {
+                    level.sync_item_stack(item_key);
+                }
             }
-            continue;
-        };
-        let p = level.parts();
-        let (Some(item), Some(m)) = (p.dropped.get(item_key).cloned(), p.mobs.get_mut(key)) else {
-            continue;
-        };
-        let max = m.kind.inventory_stack_limit(&item.stack);
-        let take = m.extra.allay.as_mut().unwrap().add(item.stack.clone(), max);
-        level.take(id, item_key, &item);
-        let p = level.parts();
-        let Some(e) = p.dropped.get_mut(item_key) else {
-            continue;
-        };
-        e.stack.count -= take;
-        if e.stack.count == 0 {
-            level.discard_item(item_key);
-        } else if take > 0 {
-            level.sync_item_stack(item_key);
+        }
+        if !no_ai && !seeking && !took_item {
+            allay_deliver(level, key);
         }
     }
 }
@@ -158,6 +159,7 @@ fn allay_liked_player(level: &mut impl AllayLevel, key: EntityKey) -> Option<Vec
         .map(|(_, eye)| Vec3::new(eye[0], eye[1], eye[2]))
 }
 
+/// `AllayAi.throwItem` when the allay is close enough to its deposit.
 fn allay_deliver(level: &mut impl AllayLevel, key: EntityKey) {
     if level
         .parts()

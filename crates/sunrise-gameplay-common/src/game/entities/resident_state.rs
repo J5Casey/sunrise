@@ -188,6 +188,7 @@ macro_rules! level_bodies {
         pub struct LevelBodies {
             $(pub $field: SlotColumn<$body>,)*
             pub living: SlotColumn<LivingCold>,
+            pub item_tracks: sunrise_sim::mobs::item_sensor::DropTracks,
             pub pistons: SlotColumn<sunrise_world::piston_movement::PistonMovement>,
         }
 
@@ -196,6 +197,7 @@ macro_rules! level_bodies {
                 let mut bodies = Self {
                     $($field: SlotColumn::default(),)*
                     living: SlotColumn::default(),
+                    item_tracks: Default::default(),
                     pistons: SlotColumn::default(),
                 };
                 bodies.mobs.ensure_species_index();

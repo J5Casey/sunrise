@@ -254,6 +254,12 @@ mod tests {
                         assert!(game.entity_teleport_to(lp, west_handle, [7.75, 201.0, 8.5], None));
                     }
                     if tick == 17 {
+                        assert!(game.entity_teleport_to(
+                            lp,
+                            west_handle,
+                            [7.875, 201.0, 8.5],
+                            None
+                        ));
                         assert!(game.remove_dropped(lp, west).is_some());
                     }
                     let view = crate::game::server_side::ServerAtRef { g: game, lp };
@@ -281,6 +287,12 @@ mod tests {
                         _ => (Some(east_id), Some(10.8)),
                     };
                     assert_eq!((wanted, live_x), expected, "sensor tick {tick}");
+                    let tracked_x = allay::wanted_position(&mob, &w).map(|position| position[0]);
+                    let expected_x = match tick {
+                        17..=34 => Some(7.875),
+                        _ => expected.1,
+                    };
+                    assert_eq!(tracked_x, expected_x, "tracked position at tick {tick}");
                 }
             });
         });
