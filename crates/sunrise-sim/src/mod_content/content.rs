@@ -913,6 +913,8 @@ struct Plan<'a> {
     sounds: BTreeMap<String, J>, // LOOKUP
     /// The mods' creative tabs, in mod order.
     tabs: Vec<&'a CreativeTab>,
+    /// Retired IDs that content may still name.
+    aliases: &'a [RegistryAlias],
 }
 
 /// Component types present in the vanilla item table.
