@@ -388,7 +388,7 @@ pub fn wanted_item(m: &Mob) -> Option<mod_api::EntityId> {
         super::animal_brain::mem_ref(m)?
             .nearest_wanted_item
             .get()?
-            .id,
+            .id(),
     )
 }
 
