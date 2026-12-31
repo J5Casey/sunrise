@@ -202,12 +202,12 @@ impl crate::game::ServerGame<'_> {
             g: &mut *self,
             lp: &mut *lp,
         });
-        self.turtle_helmet_tick(lp);
         self.apply_effect_status(lp);
     }
     /// `Player.tick` -> `turtleHelmetTick`: with a turtle helmet on the head
     /// and the eyes out of the water, Water Breathing for 200 ticks (no
-    /// particles, an icon).
+    /// particles, an icon). `Player.tick` runs it after the item in use, so milk
+    /// drunk to the end does not take what this tick grants.
     pub(in crate::game::server_side) fn turtle_helmet_tick(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,

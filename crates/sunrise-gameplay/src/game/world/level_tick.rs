@@ -55,6 +55,7 @@ impl crate::game::ServerGame<'_> {
                                 || self.tick_using_server(lp),
                             )
                         });
+                        self.turtle_helmet_tick(lp);
                     }
                     Step::PostprocessChunks => {
                         sunrise_level::spans::time("postprocess_chunks", || {
