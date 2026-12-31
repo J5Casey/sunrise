@@ -681,7 +681,7 @@ fn reopen_with_two_stews(game: &mut ServerGame<'_>, lp: &mut ServerTurn, at: [[i
         slots[0] = Some(stew(4));
         chunk
             .block_entities
-            .push(((x, y, z), BlockEntity::Chest(slots)));
+            .push(((x, y, z), BlockEntity::Chest(slots.into())));
     }
     save.save(&[Arc::new(chunk)], registry, biomes).unwrap();
     game.common.res.items().encoder_cache().clear();

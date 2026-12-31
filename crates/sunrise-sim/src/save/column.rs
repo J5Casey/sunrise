@@ -414,125 +414,151 @@ pub(super) fn encode_full(
             .state(chunk.block(p.0 & 15, p.1, p.2 & 15))
             .map_or_else(String::new, |s| s.name.clone())
     };
-    let mut block_entities: Vec<Tag> = chunk
-        .block_entities
-        .iter()
-        .map(|(p, e)| {
-            let block = block_name(p);
-            let stored = extras
-                .and_then(|x| x.block_entity_sources.iter().find(|(q, _)| q == p))
-                .map(|(_, tag)| tag);
-            let source = stored.filter(|tag| {
-                crate::block_entity_nbt::id(tag).as_deref() == Some(e.id())
-            });
-            let pending = extras.and_then(|x| x.pending_loot.get(p));
-            let lock = source.and_then(|tag| tag.get("lock"));
-            let hopper_cooldown = (block == "minecraft:hopper").then(|| {
-                source
-                    .and_then(|tag| number(tag.get("TransferCooldown")))
-                    .unwrap_or(-1) as i32
-            });
-            let current = block_entity_encode::encode_with(
-                *p,
-                e,
-                &block,
-                block_entity_encode::DataFields {
-                    lock,
-                    custom_name: chunk
-                        .block_names
-                        .iter()
-                        .find(|(q, _)| q == p)
-                        .map(|(_, name)| name),
-                    pending,
-                    hopper_cooldown,
-                },
-                items,
-                |_| {
-                    if edits.block_entities {
-                        extras?.block_entity_save_edits.as_ref()?.get(p).cloned()
-                    } else {
-                        None
-                    }
-                },
-            );
-            let mut saved = match source {
-                Some(original) => overlay_block_entity_source(original, e, &block, &current, items),
-                None => current,
-            };
-            // A consumed loot table must not be restored from an opaque source.
-            let chest = matches!(e, crate::containers::BlockEntity::Chest(_));
-            if chest
-                && pending.is_none()
-                && let Tag::Compound(map) = &mut saved
-            {
-                map.remove_str("LootTable");
-                map.remove_str("LootTableSeed");
-            }
-            // The overlay may restore an unchanged stack's original patch. Apply
-            // catalog validation without rebuilding the Java table when replacing or
-            // dropping fields. If normalization supplies missing defaults, use its
-            // fresh field order, including the common metadata tail.
-            let live_items = (chest && pending.is_some() && e.slots().iter().any(Option::is_some))
-                .then(|| encode_items(e.slots(), items));
-            admit_saved_fields(&mut saved, items, live_items);
-            if let Some(limit) = stored.and_then(|tag| tag.get("sunrise:stack_limit"))
-                && let Tag::Compound(map) = &mut saved
-            {
-                map.insert("sunrise:stack_limit".into(), limit.clone());
-            }
-            let preencoded = edits.block_entity_attachments.and_then(|list| {
-                list.iter()
-                    .find(|(pos, _)| pos == p)
-                    .map(|(_, data)| data.clone())
-            });
-            if let Some(data) = preencoded.or_else(|| {
-                let (_, attachments) =
-                    extras.and_then(|e| e.block_entity_attachments.iter().find(|(pos, _)| pos == p))?;
-                debug_assert!(
-                    !attachments.has_live_persistence()
-                        || std::thread::current().name() != Some("sunrise-region-writer"),
-                    "block-entity persistence codecs must run on the server thread before region writer handoff"
-                );
-                Some(attachments.to_nbt_for_save(
-                    sunrise_mod_runtime::attachments::CodecContext::empty(),
-                    |owner, namespace, name, error| {
-                        mod_api::__private::report_attachment_save_error(
-                            sunrise_mod_runtime::attachments::Holder::BlockEntity([p.0, p.1, p.2]),
-                            owner,
-                            namespace,
-                            name,
-                            error,
-                        );
-                    },
-                ))
-            }) && let Tag::Compound(map) = &mut saved
-                && attachment_compound(map.get(&ATTACHMENTS_KEY.into())).is_ok()
-            {
-                if data.is_empty() {
-                    map.remove(&ATTACHMENTS_KEY.into());
-                } else {
-                    map.insert(ATTACHMENTS_KEY.into(), Tag::Compound(data));
-                }
-            }
-            saved
-        })
-        .collect();
+    enum SavedBlockEntity<'a> {
+        Modelled(&'a crate::containers::BlockEntity),
+        Raw(&'a Tag),
+    }
+    let mut by_pos: FxHashMap<(i32, i32, i32), SavedBlockEntity<'_>> = FxHashMap::default(); // LOOKUP
+    let mut positions: Vec<(i32, i32, i32)> = Vec::with_capacity(
+        chunk.block_entities.len() + extras.map_or(0, |e| e.block_entities.len()),
+    );
+    for (p, e) in &chunk.block_entities {
+        if by_pos.insert(*p, SavedBlockEntity::Modelled(e)).is_none() {
+            positions.push(*p);
+        }
+    }
     if let Some(extras) = extras {
         for raw in &extras.block_entities {
-            let pos = (
-                number(raw.get("x")).unwrap_or(0) as i32,
-                number(raw.get("y")).unwrap_or(0) as i32,
-                number(raw.get("z")).unwrap_or(0) as i32,
-            );
+            let pos = block_entity_order::saved_at(raw, [chunk.x, chunk.z]).unwrap_or_else(|| {
+                (
+                    number(raw.get("x")).unwrap_or(0) as i32,
+                    number(raw.get("y")).unwrap_or(0) as i32,
+                    number(raw.get("z")).unwrap_or(0) as i32,
+                )
+            });
             let state = chunk.get(pos.0 & 15, pos.1, pos.2 & 15) as usize;
             let still_there =
                 tables.is_none_or(|t| t.block_entity.get(state).copied().unwrap_or(true));
-            if still_there && !chunk.block_entities.iter().any(|(p, _)| *p == pos) {
-                block_entities
-                    .push(crate::block_entity_nbt::canonical(raw).unwrap_or_else(|| raw.clone()));
+            if still_there && !by_pos.contains_key(&pos) {
+                by_pos.insert(pos, SavedBlockEntity::Raw(raw));
+                positions.push(pos);
             }
         }
     }
+    let order = block_entity_order::save_order(chunk, &positions);
+    let block_entities: Vec<Tag> = order
+        .into_iter()
+        .map(|pos| match by_pos[&pos] {
+            SavedBlockEntity::Modelled(e) => {
+                let p = &pos;
+                let block = block_name(p);
+                let stored = extras
+                    .and_then(|x| x.block_entity_sources.iter().find(|(q, _)| q == p))
+                    .map(|(_, tag)| tag);
+                let source = stored.filter(|tag| {
+                    crate::block_entity_nbt::id(tag).as_deref() == Some(e.id())
+                });
+                let pending = extras.and_then(|x| x.pending_loot.get(p));
+                let lock = source.and_then(|tag| tag.get("lock"));
+                let hopper_cooldown = (block == "minecraft:hopper").then(|| {
+                    source
+                        .and_then(|tag| number(tag.get("TransferCooldown")))
+                        .unwrap_or(-1) as i32
+                });
+                let current = block_entity_encode::encode_with(
+                    *p,
+                    e,
+                    &block,
+                    block_entity_encode::DataFields {
+                        lock,
+                        custom_name: chunk
+                            .block_names
+                            .iter()
+                            .find(|(q, _)| q == p)
+                            .map(|(_, name)| name),
+                        pending,
+                        hopper_cooldown,
+                    },
+                    items,
+                    |_| {
+                        if edits.block_entities {
+                            extras?.block_entity_save_edits.as_ref()?.get(p).cloned()
+                        } else {
+                            None
+                        }
+                    },
+                );
+                let mut saved = match source {
+                    Some(original) => {
+                        overlay_block_entity_source(original, e, &block, &current, items)
+                    }
+                    None => current,
+                };
+                // A consumed loot table must not be restored from an opaque source.
+                let chest = matches!(e, crate::containers::BlockEntity::Chest(_));
+                if chest
+                    && pending.is_none()
+                    && let Tag::Compound(map) = &mut saved
+                {
+                    map.remove_str("LootTable");
+                    map.remove_str("LootTableSeed");
+                }
+                // The overlay may restore an unchanged stack's original patch. Apply
+                // catalog validation without rebuilding the Java table when replacing or
+                // dropping fields. If normalization supplies missing defaults, use its
+                // fresh field order, including the common metadata tail.
+                let live_items =
+                    (chest && pending.is_some() && e.slots().iter().any(Option::is_some))
+                        .then(|| encode_items(e.slots(), items));
+                admit_saved_fields(&mut saved, items, live_items);
+                if let Some(limit) = stored.and_then(|tag| tag.get("sunrise:stack_limit"))
+                    && let Tag::Compound(map) = &mut saved
+                {
+                    map.insert("sunrise:stack_limit".into(), limit.clone());
+                }
+                let preencoded = edits.block_entity_attachments.and_then(|list| {
+                    list.iter()
+                        .find(|(pos, _)| pos == p)
+                        .map(|(_, data)| data.clone())
+                });
+                if let Some(data) = preencoded.or_else(|| {
+                    let (_, attachments) = extras
+                        .and_then(|e| e.block_entity_attachments.iter().find(|(pos, _)| pos == p))?;
+                    debug_assert!(
+                        !attachments.has_live_persistence()
+                            || std::thread::current().name() != Some("sunrise-region-writer"),
+                        "block-entity persistence codecs must run on the server thread before region writer handoff"
+                    );
+                    Some(attachments.to_nbt_for_save(
+                        sunrise_mod_runtime::attachments::CodecContext::empty(),
+                        |owner, namespace, name, error| {
+                            mod_api::__private::report_attachment_save_error(
+                                sunrise_mod_runtime::attachments::Holder::BlockEntity([
+                                    p.0, p.1, p.2,
+                                ]),
+                                owner,
+                                namespace,
+                                name,
+                                error,
+                            );
+                        },
+                    ))
+                }) && let Tag::Compound(map) = &mut saved
+                    && attachment_compound(map.get(&ATTACHMENTS_KEY.into())).is_ok()
+                {
+                    if data.is_empty() {
+                        map.remove(&ATTACHMENTS_KEY.into());
+                    } else {
+                        map.insert(ATTACHMENTS_KEY.into(), Tag::Compound(data));
+                    }
+                }
+                saved
+            }
+            SavedBlockEntity::Raw(raw) => {
+                crate::block_entity_nbt::canonical(raw).unwrap_or_else(|| raw.clone())
+            }
+        })
+        .collect();
     let mut root = extras
         .map(|e| Tag::Compound(e.root.clone()))
         .unwrap_or_else(|| Tag::Compound(Compound::new()));
