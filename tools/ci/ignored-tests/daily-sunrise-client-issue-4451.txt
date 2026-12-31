@@ -537,6 +537,7 @@ sunrise-gameplay game::server_side::end::tests::a_pearl_reads_its_end_gateway_co
 sunrise-client cut_layout::game::server_side::end::ticking_tests::a_ticking_gateway_counts_its_age_in_its_block_entity lib daily resources
 sunrise-client cut_layout::game::server_side::end::ticking_tests::items_past_the_simulation_distance_enter_no_end_gateway lib daily resources
 sunrise-client cut_layout::game::server_side::end::travel_tests::a_dead_or_unloaded_entity_leaves_no_portal_state lib daily resources
+sunrise-client cut_layout::game::server_side::end::travel_tests::a_falling_block_does_not_tilt_a_dripleaf_at_the_gateway_exit lib daily resources
 sunrise-client cut_layout::game::server_side::end::travel_tests::a_falling_block_finds_the_gateway_shut_by_an_entity_that_joined_before_it lib daily resources
 sunrise-client cut_layout::game::server_side::end::travel_tests::a_falling_block_holds_still_while_its_exit_loads lib daily resources
 sunrise-client cut_layout::game::server_side::end::travel_tests::a_falling_block_lands_at_the_exit_in_the_tick_it_arrives lib daily resources

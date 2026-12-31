@@ -70,7 +70,7 @@ impl ServerGame<'_> {
         }
         self.with_entity_held_out(lp, id, |game, lp| {
             let step = game.fall_landing(lp, &mut f, &mut velocity, at);
-            let _ = game.conclude_falling(lp, key, step, f, velocity, at);
+            game.conclude_falling(lp, key, step, f, velocity);
         });
     }
 
@@ -87,17 +87,17 @@ impl ServerGame<'_> {
             return Ok(None);
         };
         let step = self.fall_step(lp, key, &mut f, &mut velocity, entities)?;
+        if !falling_live(lp, key) {
+            return Ok(None);
+        }
+        self.put_falling_state(lp, key, &f);
+        self.put_body_velocity(lp, key, velocity);
+        self.tilt_dripleaves_under(lp, key, Family::Falling, from, f.ground.on_ground)?;
         if let FallStep::Gateway(entry) = step {
-            if !falling_live(lp, key) {
-                return Ok(None);
-            }
-            self.put_falling_state(lp, key, &f);
-            self.put_body_velocity(lp, key, velocity);
-            self.tilt_dripleaves_under(lp, key, Family::Falling, from, f.ground.on_ground)?;
             self.put_falling_body(lp, key, f);
             return Ok(Some(entry));
         }
-        self.conclude_falling(lp, key, step, f, velocity, from)?;
+        self.conclude_falling(lp, key, step, f, velocity);
         Ok(None)
     }
 
@@ -109,20 +109,18 @@ impl ServerGame<'_> {
         step: FallStep,
         f: FallingBlock,
         velocity: Vec3,
-        from: Vec3,
-    ) -> sunrise_game_data::Result<()> {
+    ) {
         let Some(id) = lp.common.lv.store.base(key).map(|base| base.id.get()) else {
-            return Ok(());
+            return;
         };
         if !falling_live(lp, key) {
-            return Ok(());
+            return;
         }
         self.put_falling_state(lp, key, &f);
         self.put_body_velocity(lp, key, velocity);
-        self.tilt_dripleaves_under(lp, key, Family::Falling, from, f.ground.on_ground)?;
         if matches!(step, FallStep::Falling) {
             self.store_falling_back(lp, key, f);
-            return Ok(());
+            return;
         }
         match self.finish_falling_step(lp, key, step, f) {
             Some(kept) if falling_live(lp, key) => {
@@ -134,7 +132,6 @@ impl ServerGame<'_> {
             _ if falling_live(lp, key) => self.discard_falling(lp, key, id),
             _ => {}
         }
-        Ok(())
     }
 
     /// Puts the ticked block back in its column and tells its parts it ended the tick in the air.

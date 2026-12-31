@@ -583,6 +583,32 @@ fn a_falling_block_lands_at_the_exit_in_the_tick_it_arrives() {
     });
 }
 
+/// `FallingBlockEntity.tick` runs `applyEffectsFromBlocks` once, before `handlePortal`: a falling
+/// block that hits a big dripleaf into an End gateway tilts the entrance leaf and does not tilt a
+/// big dripleaf at the exit in the same tick.
+#[test]
+#[ignore = "daily"]
+fn a_falling_block_does_not_tilt_a_dripleaf_at_the_gateway_exit() {
+    let tilt = |game: &ServerGame<'_>, lp: &ServerTurn, [x, y, z]: [i32; 3]| {
+        let state = lp.common.lv.world.block(x, y, z);
+        game.pack.assets.registry.state(state).unwrap().properties["tilt"].to_string()
+    };
+    in_level(Dim::End, |game, lp| {
+        gateway(game, lp, 240, 180);
+        run(game, lp, "setblock 4 238 0 minecraft:clay");
+        run(game, lp, "setblock 4 239 0 minecraft:big_dripleaf");
+        run(game, lp, "setblock 4 179 -10 minecraft:clay");
+        run(game, lp, "setblock 4 180 -10 minecraft:big_dripleaf");
+        let down = format!("Motion:[0.0d,-0.3d,0.0d],{FALLING_SAND}");
+        summon(game, lp, 1, "falling_block", 240.1, &down);
+
+        tick(game, lp, 1);
+        assert_eq!(tilt(game, lp, [4, 239, 0]), "unstable");
+        assert_eq!(tilt(game, lp, [4, 180, -10]), "none");
+        assert!(lp.common.lv.bodies.falling.iter().next().is_none());
+    });
+}
+
 /// The exit's chunk loads at once in Java, so a block that waits for it here must not go on
 /// falling, or land, on this side.
 #[test]
