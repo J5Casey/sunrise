@@ -1843,7 +1843,8 @@ pub mod tests {
         .unwrap();
         assert!(sunrise_sim::lan::track::register_templates([(
             ID.into(),
-            "minecraft:slime".into()
+            "minecraft:slime".into(),
+            Default::default(),
         )]));
         sunrise_sim::minecart_types::bind_template_specs(
             mod_api::__private::resolved_entity_type_key,
