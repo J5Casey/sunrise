@@ -1500,7 +1500,7 @@ impl crate::game::ServerGame<'_> {
     pub fn check_inventory_trigger(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         use std::hash::{Hash, Hasher};
         // A player in another level than the one in place has their criteria and rewards
-        // judged in their own level, from their own tick (`tick_advancements`, which sees the
+        // judged in their own level, from their own tick (`tick_level_advancements`, which sees the
         // changed inventory as `broadcastChanges` does): judging here would drop a reward in
         // this level.
         if !self.acting_in_level_in_place(lp) {
@@ -1622,21 +1622,9 @@ impl crate::game::ServerGame<'_> {
                 )
         });
     }
-    /// Per-tick checks for the player already in place, without a guest connection turn.
-    pub fn tick_advancements(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
-        self.tick_level_advancements(lp);
-        if let Some(player) = lp.common.pl.player.as_ref()
-            && player.health.tick_count % 20 == 0
-        {
-            self.trigger_location_advancement(lp);
-        }
-    }
 
     /// Criteria on the level path (`ServerPlayer.tick`).
-    pub(in crate::game::server_side) fn tick_level_advancements(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-    ) {
+    pub fn tick_level_advancements(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         if lp.common.pl.player.is_none() {
             return;
         }

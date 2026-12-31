@@ -497,64 +497,6 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// `Player.getVehicle().getBoundingBox()` for the local player's vehicle (`riding`).
-    pub(in crate::game) fn riding_box(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-    ) -> Option<Aabb> {
-        let id = self.server_acting_vehicle_id(lp)?;
-        let lv = &lp.common.lv;
-        let body = EntityId::new(id)
-            .and_then(|id| lv.store.by_id(id))
-            .and_then(|occupant| occupant.entity_key())
-            .and_then(|key| Some((key, lv.store.base(key)?)));
-        if let Some((key, base)) = body {
-            if let Some(m) = lv.bodies.mobs.get(key) {
-                return Some(m.bounds(base));
-            }
-            if let Some(b) = lv.bodies.boats.get(key) {
-                return Some(entity::Entity::bounds(b, base));
-            }
-            if let Some(c) = lv.bodies.carts.get(key) {
-                return Some(entity::Entity::bounds(c, base));
-            }
-            if let Some(a) = lv.bodies.armor_stands.get(key) {
-                return Some(entity::Entity::bounds(a, base));
-            }
-            if lv.bodies.cushions.get(key).is_some() {
-                let p = base.position();
-                return Some(Aabb::new(
-                    Vec3::new(p.x - 0.5, p.y, p.z - 0.5),
-                    Vec3::new(p.x + 0.5, p.y + 0.25, p.z + 0.5),
-                ));
-            }
-            if let Some(f) = lv.bodies.item_frames.get(key) {
-                let (lo, hi) = f.bounds();
-                return Some(Aabb::new(
-                    Vec3::new(lo[0], lo[1], lo[2]),
-                    Vec3::new(hi[0], hi[1], hi[2]),
-                ));
-            }
-            if let Some(p) = lv.bodies.paintings.get(key) {
-                let (lo, hi) = p.bounds();
-                return Some(Aabb::new(
-                    Vec3::new(lo[0], lo[1], lo[2]),
-                    Vec3::new(hi[0], hi[1], hi[2]),
-                ));
-            }
-            if let Some(t) = lv.bodies.tnts.get(key) {
-                return Some(entity::Entity::bounds(t, base));
-            }
-            if let Some(f) = lv.bodies.falling.get(key) {
-                return Some(entity::Entity::bounds(f, base));
-            }
-            if let Some(row) = lv.bodies.general.get(key) {
-                return Some(entity::Entity::bounds(row, base));
-            }
-        }
-        self.tracked_special_box(lp, id as i32)
-    }
-
     pub fn save_game(&mut self, lp: &mut crate::game::server_side::ServerTurn) -> Result<()> {
         self.save_game_with(lp, true)
     }
@@ -716,8 +658,6 @@ impl crate::game::ServerGame<'_> {
         json!({ "ok": true, "players": players })
     }
 }
-
-use sunrise_gameplay_common::game::dragon_common::DragonCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_hooks::ModGameExt1 as _;
 

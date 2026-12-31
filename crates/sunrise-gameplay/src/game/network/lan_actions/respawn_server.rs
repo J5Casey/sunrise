@@ -90,28 +90,17 @@ impl crate::game::ServerGame<'_> {
         let combat = self.guest_combat_record(lp, conn);
         let player_credit = combat.and_then(|c| c.player_credit(now));
         let who = if let Some(credit) = player_credit {
-            self.resolve_player_credit(lp, credit)
+            self.resolve_player_credit(lp, credit).flatten()
         } else {
             combat.and_then(|c| c.kill_credit(now)).and_then(|id| {
-                if self.server.players.actor_conn().is_none()
-                    && lp
-                        .common
-                        .pl
-                        .player
-                        .as_ref()
-                        .is_some_and(|p| p.entity_id as u32 == id)
-                {
-                    Some(None)
-                } else {
-                    host.hub
-                        .guests
-                        .iter()
-                        .find(|g| g.entity_id as u32 == id)
-                        .map(|g| Some(g.conn))
-                }
+                host.hub
+                    .guests
+                    .iter()
+                    .find(|g| g.entity_id as u32 == id)
+                    .map(|g| g.conn)
             })
         };
-        let Some(who) = who else { return };
+        let Some(kconn) = who else { return };
         let (damage, attacker) = combat
             .and_then(|c| c.killing_blow())
             .unwrap_or_else(|| ("minecraft:player_attack".into(), None));
@@ -136,37 +125,24 @@ impl crate::game::ServerGame<'_> {
             ),
             ..Default::default()
         };
-        // The damage's causing entity: the player in place, another guest, or
-        // a mob (`DamageSource.getEntity`).
+        // The damage's causing entity: another guest, or a mob
+        // (`DamageSource.getEntity`).
         let source = attacker.and_then(|id| {
-            if self.server.players.actor_conn().is_none()
-                && lp
-                    .common
-                    .pl
-                    .player
-                    .as_ref()
-                    .is_some_and(|p| p.entity_id as u32 == id)
-            {
-                Some(self.player_entity_for_any(lp, &["minecraft:kill_mob_near_sculk_catalyst"]))
-            } else {
-                host.hub
-                    .guests
-                    .iter()
-                    .find(|g| g.entity_id as u32 == id)
-                    .map(|g| {
-                        let (position, sneaking) = self.guest_stance(lp, g);
-                        sunrise_sim::advancements::EntityView {
-                            kind: "minecraft:player".into(),
-                            position,
-                            sneaking,
-                            input_sneak: g.input & 32 != 0,
-                            ..Default::default()
-                        }
-                    })
-                    .or_else(|| {
-                        live_mob(lp, id).map(|r| self.mob_entity(lp, r.mob, r.base, r.synced))
-                    })
-            }
+            host.hub
+                .guests
+                .iter()
+                .find(|g| g.entity_id as u32 == id)
+                .map(|g| {
+                    let (position, sneaking) = self.guest_stance(lp, g);
+                    sunrise_sim::advancements::EntityView {
+                        kind: "minecraft:player".into(),
+                        position,
+                        sneaking,
+                        input_sneak: g.input & 32 != 0,
+                        ..Default::default()
+                    }
+                })
+                .or_else(|| live_mob(lp, id).map(|r| self.mob_entity(lp, r.mob, r.base, r.synced)))
         });
         let projectile = match damage.as_str() {
             "minecraft:arrow" => Some("minecraft:arrow"),
@@ -191,24 +167,14 @@ impl crate::game::ServerGame<'_> {
             ..Default::default()
         };
         // CatalystListener: trigger(player, killedEntity, damageSource).
-        match who {
-            None => self.trigger_killed_as(
+        self.as_player(lp, kconn, |g, lp| {
+            g.trigger_killed_as(
                 lp,
                 "minecraft:kill_mob_near_sculk_catalyst",
                 &view,
                 Some(&blow),
-            ),
-            Some(kconn) => {
-                self.as_player(lp, kconn, |g, lp| {
-                    g.trigger_killed_as(
-                        lp,
-                        "minecraft:kill_mob_near_sculk_catalyst",
-                        &view,
-                        Some(&blow),
-                    );
-                });
-            }
-        }
+            );
+        });
     }
     /// The combat history follows the body into and out of an acting turn.
     pub(in crate::game) fn guest_combat_record<'a>(

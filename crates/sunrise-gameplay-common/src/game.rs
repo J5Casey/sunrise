@@ -1760,7 +1760,7 @@ pub struct CommonGame<'a> {
     pub end: end_state::EndState,
     pub painting_variants: sunrise_gameplay_common::painting_variants::PaintingVariants,
     pub maps: maps::Maps,
-    /// The mount the last `position_rider` put the player on, to tell the tick
+    /// The mount the last `place_local_rider` put the player on, to tell the tick
     /// a seat is taken (`Entity.moveTo`, no camera sweep) from the ones that
     /// follow it (`positionRider`, interpolated as usual).
     pub posed_rider: Option<u32>,

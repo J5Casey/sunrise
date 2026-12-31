@@ -282,15 +282,6 @@ impl crate::game::ServerGame<'_> {
             );
         });
     }
-    /// The per-tick counters (`Player.tick`/`ServerPlayer.tick` awardStat).
-    pub(in crate::game::server_side) fn tick_player_stat_counters(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-    ) {
-        self.load_stats(lp);
-        self.count_tick_stats(lp, lp.common.pl.sleeping.is_some());
-        self.tick_movement_stats(lp);
-    }
     /// `Player.tick`'s counters for the player in `self.player`.
     pub(in crate::game::server_side) fn count_tick_stats(
         &mut self,
@@ -314,13 +305,6 @@ impl crate::game::ServerGame<'_> {
         if !sleeping {
             self.award_custom_stat(lp, "time_since_rest", 1);
         }
-    }
-    fn tick_movement_stats(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
-        let Some(p) = lp.common.pl.player.as_ref() else {
-            return;
-        };
-        let d = p.position.subtract(self.common.previous_position);
-        self.movement_stats(lp, d);
     }
     /// `Player.checkMovementStatistics` / `checkRidingStatistics` for one move.
     pub(in crate::game::server_side) fn movement_stats(
