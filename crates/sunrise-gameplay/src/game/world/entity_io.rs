@@ -1541,7 +1541,7 @@ mod family_slot_tests {
                     ("facing", Tag::Byte(2)),
                     ("variant", Tag::String("minecraft:kebab".into())),
                 ]);
-                game.load_painting(lp, painting, None, (0, 0));
+                game.load_painting(lp, painting, None);
                 let key = last_key(&lp.common.lv.bodies.paintings);
                 let (direction, variant) = slots(game, lp, key, |s| {
                     let direction = s

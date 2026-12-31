@@ -329,8 +329,7 @@ impl crate::game::ServerGame<'_> {
             "minecraft:falling_block",
             Some("discarded")
         );
-        self.unseat_passengers(lp, key);
-        self.edit_server(lp).remove(key, RemovalReason::Discarded);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         lp.common.lv.bodies.remove(Family::Falling, key);
     }
 

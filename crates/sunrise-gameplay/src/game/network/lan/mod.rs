@@ -2988,12 +2988,8 @@ impl crate::game::ServerGame<'_> {
         if self.common.is_logical_server() {
             self.fire_pending_block_entity_loads(lp);
         }
-        // A guest's mount fired its `started_riding` with that guest alone in
-        // place (the hub held by its action): now every player on the vehicle
-        // hears it (`Entity.startRiding`).
-        for vehicle in std::mem::take(&mut self.server.started_riding) {
-            self.trigger_started_riding(lp, vehicle);
-        }
+        // The hub is back from the guests' actions: the other players on what they mounted hear it.
+        self.trigger_started_riding(lp);
         {
             let level = lp.lv.hub_level();
             // The step command reaches clients before its tick's events, as ServerTickRateManager.updateStepTicks does.

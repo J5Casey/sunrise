@@ -31,16 +31,6 @@ pub fn trap_horse_scatter(random: &mut LegacyRandom) -> (f64, f64) {
 }
 
 impl ServerGame<'_> {
-    /// `Entity.startRiding` for two mobs.
-    pub(in crate::game::server_side) fn mount_mob(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        rider: u32,
-        vehicle: u32,
-    ) {
-        self.try_mount_mob(lp, rider, vehicle);
-    }
-
     /// `Entity.startRiding` for two mobs: false when a mod canceled it.
     pub fn try_mount_mob(
         &mut self,
@@ -339,7 +329,6 @@ impl ServerGame<'_> {
         players.clear();
         self.server.level_players_scratch.set(players);
         for key in expired {
-            self.unseat_passengers(lp, key);
             self.remove_mob_row(lp, key, sunrise_sim::store::base::RemovalReason::Discarded);
         }
         for id in sprung {

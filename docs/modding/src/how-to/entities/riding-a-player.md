@@ -112,7 +112,7 @@ vanilla lets carry a passenger, an item, projectile or display as much as a boat
 | `SameEntity` | The rider is the vehicle. |
 | `AlreadyRiding` | The rider already rides this vehicle. |
 | `Cycle` | The vehicle rides the rider, directly or through other vehicles. |
-| `CannotRide` | Unforced, the rider may not ride now: a sneaking player, a mob or general rider in its boarding cooldown, a warden or wither. |
+| `CannotRide` | Unforced, the rider may not ride now: a sneaking player, any other rider in its boarding cooldown, a warden, wither or ender dragon. |
 | `Full` | Unforced, the vehicle has no room. `force` mounts the rider anyway, as `/ride` does. |
 | `Canceled` | A mod's `entity_mount` hook canceled the mount or the dismount from the old vehicle. |
 

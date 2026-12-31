@@ -118,9 +118,9 @@ pub trait EntityRidingBackendMut {
     /// with the level, such as a general type with `NoSave`, even when forced. A successful mob
     /// mount drops its lead as an item without a sound and emits `entity_unleash`; a refused mount
     /// leaves the lead alone. Unforced, a mob or boat takes its type's count and any other vehicle
-    /// one passenger; `force` skips that count, as `/ride` does.
-    /// Player boarding cooldown and the strider's
-    /// eye-in-lava admission check are not represented by the game.
+    /// one passenger; `force` skips that count, as `/ride` does. Unforced, any rider but a player
+    /// waits out the 60 ticks after its last ride (`boardingCooldown`). The strider's eye-in-lava
+    /// admission check is not represented by the game.
     /// A player vehicle is refused as `StartRidingRefusal::PlayerVehicle`, forced or not:
     /// vanilla's `Entity.startRiding` refuses a vehicle whose entity type is not saved with the
     /// level before it reads `force`, and the player type is one, as a player's save keeps no

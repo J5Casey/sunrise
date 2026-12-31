@@ -1609,8 +1609,7 @@ impl crate::game::ServerGame<'_> {
                 if destroyed && blast_live(lp, key) {
                     match family {
                         Family::Item => {
-                            self.unseat_passengers(lp, key);
-                            self.edit_server(lp).remove(key, RemovalReason::Killed);
+                            self.set_removed(lp, key, RemovalReason::Killed);
                             lp.common.lv.bodies.items.remove(key);
                             crate::game::record_departure!(
                                 lp.common.lv.dim(),
@@ -1620,8 +1619,7 @@ impl crate::game::ServerGame<'_> {
                             );
                         }
                         Family::Orb => {
-                            self.unseat_passengers(lp, key);
-                            self.edit_server(lp).remove(key, RemovalReason::Killed);
+                            self.set_removed(lp, key, RemovalReason::Killed);
                             lp.common.lv.bodies.orbs.remove(key);
                             crate::game::record_departure!(
                                 lp.common.lv.dim(),

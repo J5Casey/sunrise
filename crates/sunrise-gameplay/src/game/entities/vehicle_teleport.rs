@@ -89,7 +89,8 @@ impl ServerGame<'_> {
         vehicle: u32,
         rider: u32,
     ) -> Option<Vec3> {
-        self.cart_dismount_point_from(lp, cart_row(lp, vehicle)?, self.mob_object(lp, rider)?)
+        let rider = self.mob_object(lp, rider)?;
+        self.cart_dismount_body(lp, vehicle, [rider.width(), rider.height()])
     }
 
     pub(in crate::game::server_side) fn cart_dismount_mob(
@@ -98,16 +99,26 @@ impl ServerGame<'_> {
         vehicle: u32,
         rider: &sunrise_sim::mobs::Mob,
     ) -> Option<Vec3> {
-        self.cart_dismount_point_from(lp, cart_row(lp, vehicle)?, rider)
+        self.cart_dismount_body(lp, vehicle, [rider.width(), rider.height()])
+    }
+
+    /// Where cart `vehicle` lets a standing rider of width and height `size` off.
+    pub(in crate::game::server_side) fn cart_dismount_body(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        vehicle: u32,
+        size: [f32; 2],
+    ) -> Option<Vec3> {
+        Some(self.cart_dismount_from(lp, cart_row(lp, vehicle)?, size))
     }
 
     /// The live tick snapshot may have moved beyond the cart's owning slot.
-    pub(in crate::game) fn cart_dismount_point_from(
+    pub(in crate::game) fn cart_dismount_from(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         (cart, cart_base): (&super::minecarts::Minecart, &EntityBase),
-        rider: &sunrise_sim::mobs::Mob,
-    ) -> Option<Vec3> {
+        [width, height]: [f32; 2],
+    ) -> Vec3 {
         use sunrise_core::geometry::Aabb;
         let direction =
             (f64::from(cart.yaw) / 90.0 + 0.5).floor() as i32 + if cart.flipped { 3 } else { 1 };
@@ -125,7 +136,7 @@ impl ServerGame<'_> {
         ];
         let at = cart_base.position();
         let [bx, by, bz] = [at.x, at.y, at.z].map(|v| v.floor() as i32);
-        let half = f64::from(rider.width().min(1.0) / 2.0);
+        let half = f64::from(width.min(1.0) / 2.0);
         for dy in [0, 1, -1] {
             for (dx, dz) in offsets {
                 let p = [bx + dx, by + dy, bz + dz];
@@ -140,15 +151,15 @@ impl ServerGame<'_> {
                     );
                     let bounds = Aabb::new(
                         Vec3::new(at.x - half, at.y, at.z - half),
-                        Vec3::new(at.x + half, at.y + f64::from(rider.height()), at.z + half),
+                        Vec3::new(at.x + half, at.y + f64::from(height), at.z + half),
                     );
                     if self.can_dismount_to(lp, bounds) {
-                        return Some(at);
+                        return at;
                     }
                 }
             }
         }
-        Some(Vec3::new(at.x, at.y + super::minecarts::HEIGHT, at.z))
+        Vec3::new(at.x, at.y + super::minecarts::HEIGHT, at.z)
     }
 
     /// `AbstractHorse.getDismountLocationForPassenger`: try either side

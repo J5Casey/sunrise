@@ -1564,10 +1564,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// Takes an End crystal out of the store and its body column.
     fn discard_crystal(&mut self, lp: &mut crate::game::server_side::ServerTurn, key: EntityKey) {
-        self.unseat_passengers(lp, key);
-        let mut edit = self.edit_server(lp);
-        edit.remove(key, RemovalReason::Discarded);
-        drop(edit);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         lp.common.lv.bodies.crystals.remove(key);
     }
     /// `EndCrystal.hurtServer`: remove it, blast only for non-explosion damage,
@@ -3785,10 +3782,7 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
     ) {
-        self.unseat_passengers(lp, key);
-        let mut edit = self.edit_server(lp);
-        edit.remove(key, RemovalReason::Discarded);
-        drop(edit);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         lp.common.lv.bodies.clouds.remove(key);
     }
     /// The dragon's breath clouds (`AreaEffectCloud` with instant damage at

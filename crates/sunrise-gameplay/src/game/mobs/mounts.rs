@@ -1,6 +1,7 @@
 //! Riding horses, donkeys and mules: feeding (`handleEating`), saddles, armour and chests, mounting, the rider's control and jump bar (`LocalPlayer.aiStep`'s riding jump), positioning, dismounting, and the mount's health and jump bar on the HUD.
 use crate::game::ServerGame;
 use crate::game::server_side::actors::{ActorRef, Actors};
+use crate::game::server_side::boarding::RideExit;
 use crate::game::server_side::creatures_server::borrowed_tick::lend_mob_synced;
 use crate::game::server_side::ride_transitions::RideCause;
 use crate::game::server_side::server_facts::ServerFacts;
@@ -985,6 +986,15 @@ impl ServerGame<'_> {
         let (spot, pose) = self.mount_player_dismount(lp, &mount, lp.common.pl.yaw, p);
         set_down_player(lp, spot, pose);
     }
+    /// Where the mob `mount` lets `rider` off; either may be lent out of the mob list.
+    pub(in crate::game::server_side) fn mount_dismount(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        (mount, base): (&Mob, &EntityBase),
+        rider: &Rider,
+    ) -> Vec3 {
+        dismount_location(&Mount::of(mount, base), rider, &GameDismountWorld(self, lp)).0
+    }
     /// Where `mount` lets a player in `p` facing `yaw` off, and the pose they take there.
     pub(in crate::game::server_side) fn mount_player_dismount(
         &self,
@@ -1159,26 +1169,8 @@ impl ServerGame<'_> {
                 let _ = self
                     .edit_server(lp)
                     .set_position(ServerOccupant::Entity(key), from);
-                if self.acting_rides(lp, mob) {
-                    self.leave_acting(lp);
-                }
-                for conn in self.guest_riders(lp, mob) {
-                    self.as_player(lp, conn, |g, lp| g.leave_acting(lp));
-                }
-                let riders: Vec<ActorRef> = self
-                    .level_occupant(lp, mob)
-                    .map(|v| {
-                        let store = &lp.common.lv.store;
-                        store
-                            .riding()
-                            .passengers_of(v)
-                            .iter()
-                            .filter_map(|p| Some(ActorRef::Entity(store.base(p.entity_key()?)?.id)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for rider in riders {
-                    let _ = self.stop_riding_actor(lp, rider, false);
+                if let Some(vehicle) = self.riding_wire_ref(lp, mob) {
+                    self.entity_eject_passengers(lp, vehicle);
                 }
                 if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
                     m.set_server_old_pos(moved.1);
@@ -1189,9 +1181,7 @@ impl ServerGame<'_> {
             }
             // `LivingEntity.stabAttack`: `target.stopRiding()`.
             MobEvent::StabDismount { target } => match target {
-                Who::Player => {
-                    self.leave_acting(lp);
-                }
+                Who::Player => self.stop_riding(lp),
                 Who::Mob(id) => {
                     if let Some(rider) = self.level_actor(lp, id) {
                         let _ = self.stop_riding_actor(lp, rider, false);
@@ -1203,15 +1193,13 @@ impl ServerGame<'_> {
                 let Some(rider) = self.level_actor(lp, mob) else {
                     return;
                 };
-                if self.stop_riding_actor(lp, rider, false) != Ok(true) {
+                if self.stop_riding_to(lp, rider, false, RideExit::Own) != Ok(true) {
                     return;
                 }
                 let Some(key) = self.mob_key_by_id(lp, mob) else {
                     return;
                 };
                 if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
-                    m.extra.boarding_cooldown =
-                        crate::game::server_side::boat_passengers::BOARDING_COOLDOWN;
                     m.extra.passenger = false;
                 }
                 if let Some(at) = at {
@@ -1237,10 +1225,7 @@ impl ServerGame<'_> {
         };
         // `Shulker.startRiding` puts its attach face back before the ride is decided.
         sunrise_sim::mobs::shulker::on_start_riding(r);
-        let (baby_piglin, cooldown) = (
-            r.species() == Species::Piglin && r.is_baby(),
-            r.extra.boarding_cooldown,
-        );
+        let baby_piglin = r.species() == Species::Piglin && r.is_baby();
         let Some(mut vehicle_at) = self.level_occupant(lp, vehicle) else {
             return false;
         };
@@ -1256,10 +1241,6 @@ impl ServerGame<'_> {
                 };
                 vehicle_at = next;
             }
-        }
-        // The boarding cooldown is the caller's half of the ride check.
-        if cooldown > 0 {
-            return false;
         }
         let (Some(rider_actor), Some(vehicle_actor)) = (
             self.level_actor(lp, rider),
@@ -1478,19 +1459,27 @@ pub struct Rider {
     pub main_arm_left: bool,
 }
 impl Rider {
-    /// The mob `m` facing `yaw`: `LivingEntity.getDismountPoses` is standing alone.
+    /// The mob `m` facing `yaw`.
     pub(in crate::game) fn mob(m: &Mob, yaw: f32) -> Self {
+        Self::standing([m.width(), m.height()], m.eye_height() as f32, yaw)
+    }
+    /// A right-handed rider that is no player: `LivingEntity.getDismountPoses` is standing alone.
+    pub(in crate::game) fn standing([width, height]: [f32; 2], eye_height: f32, yaw: f32) -> Self {
         let standing = Dimensions {
-            width: m.width(),
-            height: m.height(),
-            eye_height: m.eye_height() as f32,
+            width,
+            height,
+            eye_height,
         };
         Self {
             yaw,
-            width: standing.width,
+            width,
             poses: vec![(Pose::Standing, standing)],
             main_arm_left: false,
         }
+    }
+    /// The width and height of its first dismount pose, standing.
+    pub(in crate::game) fn standing_size(&self) -> [f32; 2] {
+        [self.width, self.poses[0].1.height]
     }
 }
 /// `Player.getDismountPoses`: standing, crouching, then crawling.
@@ -1561,7 +1550,8 @@ pub fn dismount_location(
     if equine::is_equine(mount.species) {
         return horse_dismount_location(mount, rider, world);
     }
-    if sunrise_sim::mobs::drops::is_animal(mount.species) {
+    // `HappyGhast` takes `Entity`'s rule back from `Animal`.
+    if sunrise_sim::mobs::drops::is_animal(mount.species) && mount.species != Species::HappyGhast {
         return animal_dismount_location(mount, rider, world);
     }
     // Entity.getDismountLocationForPassenger: on top of the vehicle's box.

@@ -407,12 +407,6 @@ pub fn takes_push_from_cart(species: Species) -> bool {
     species != Species::Shulker
 }
 
-/// `Entity.canRide` for a cart: the boarding cooldown, and a warden or the
-/// wither never rides (`canRide` false).
-pub fn can_ride_cart(species: Species, boarding_cooldown: i32) -> bool {
-    boarding_cooldown <= 0 && !matches!(species, Species::Warden | Species::Wither)
-}
-
 /// `Entity.positionRider` on an `AbstractMinecart`: the seat offset
 /// (`cart_seat_offset`) above the cart.
 pub fn cart_seat(cart: Vec3, seat_offset: f64) -> Vec3 {

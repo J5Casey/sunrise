@@ -1995,7 +1995,7 @@ impl<'a> crate::game::ServerGame<'a> {
                 ActorRef::Entity(rider),
                 ActorRef::Entity(vehicle),
                 true,
-                RideCause::Trap,
+                RideCause::Spawn,
             );
         }
     }

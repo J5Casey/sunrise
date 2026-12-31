@@ -308,7 +308,6 @@ impl crate::game::ServerGame<'_> {
                     slot.extra.passenger = old.extra.passenger;
                     slot.extra.seat = old.extra.seat;
                     slot.extra.vehicle_body = old.extra.vehicle_body;
-                    slot.extra.boarding_cooldown = old.extra.boarding_cooldown;
                     slot.rider = old.rider;
                     // Runtime-only state (AI, animation) carries over.
                     // Reset saved armadillo sensors from the resident random.

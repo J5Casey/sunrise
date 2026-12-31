@@ -2048,13 +2048,11 @@ impl crate::game::ServerGame<'_> {
             .base(arrow_key)
             .is_some_and(|b| !b.is_removed())
         {
-            self.unseat_passengers(lp, arrow_key);
-            let mut edit = self.edit_server(lp);
-            edit.remove(
+            self.set_removed(
+                lp,
                 arrow_key,
                 sunrise_sim::store::base::RemovalReason::Discarded,
             );
-            drop(edit);
             crate::game::record_departure!(
                 lp.common.lv.dim(),
                 aid,
@@ -3661,13 +3659,6 @@ impl crate::game::ServerGame<'_> {
                     if self.mob_goal_start_riding(lp, rider, vehicle) {
                         self.seat_mob(lp, rider);
                         self.break_leash(lp, rider, true, false);
-                        // sendEventAndTriggers: the server players already on it.
-                        self.server.started_riding.push(vehicle);
-                        if self.server.lan.is_some() && self.server.players.actor_conn().is_none() {
-                            for vehicle in std::mem::take(&mut self.server.started_riding) {
-                                self.trigger_started_riding(lp, vehicle);
-                            }
-                        }
                     }
                 }
                 // The borrowed tick has already applied these fish events,
@@ -7048,7 +7039,6 @@ impl crate::game::ServerGame<'_> {
             }
         }
         self.clear_living_died(lp, id);
-        self.unseat_passengers(lp, key);
         self.remove_mob_row(lp, key, sunrise_sim::store::base::RemovalReason::Discarded);
     }
     /// The listened `MobDespawn` path: the mob leaves its column so the hook and the check see the full world.
