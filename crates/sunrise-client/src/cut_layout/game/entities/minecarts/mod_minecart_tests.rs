@@ -28,7 +28,7 @@ use sunrise_sim::{
 /// leaves its item to the mod's code, `crate`'s item names a block too, `larder` fixes its display
 /// name and `perch` its seat. `ghoul` and `ember` are a mob and a thrown item with a fixed display
 /// name.
-const FILES: [(&str, &str); 13] = [
+pub(super) const FILES: [(&str, &str); 13] = [
     (
         "entity_type/larder.json",
         r#"{"template":"minecraft:hopper_minecart","item":"minecraft:barrel","placement":"none",
@@ -108,7 +108,7 @@ fn carts(lp: &ServerTurn) -> Vec<(u32, EntityKey)> {
 }
 
 /// The one cart in the level: its wire id, key and entity type.
-fn only_cart(lp: &ServerTurn) -> (u32, EntityKey, &'static str) {
+pub(super) fn only_cart(lp: &ServerTurn) -> (u32, EntityKey, &'static str) {
     let [(id, key)] = carts(lp)[..] else {
         panic!("expected one cart");
     };
@@ -123,7 +123,7 @@ fn only_cart(lp: &ServerTurn) -> (u32, EntityKey, &'static str) {
 }
 
 /// Takes every cart and item entity out of the level, with what a killed cart spills.
-fn clear(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+pub(super) fn clear(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
     game.run_command(lp, "kill @e[type=!player]");
     assert!(carts(lp).is_empty());
     game.run_command(lp, "kill @e[type=item]");
@@ -142,7 +142,7 @@ fn named(item: &str) -> ItemStack {
 }
 
 /// What lies on the ground: each item entity's stack.
-fn ground(lp: &ServerTurn) -> Vec<ItemStack> {
+pub(super) fn ground(lp: &ServerTurn) -> Vec<ItemStack> {
     let items = lp.common.lv.bodies.items.iter();
     items.map(|(_, item)| item.stack.clone()).collect()
 }
