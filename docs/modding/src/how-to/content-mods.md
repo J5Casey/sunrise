@@ -329,6 +329,26 @@ that place these blocks: first the items generated for blocks, then the items de
 interleaves the two is not kept. In each of those two groups, declaration files come first, in sorted path order, then
 native declarations in the order the mod submits them.
 
+`keep_block_entity_from` takes a block tag, `"#<namespace>:<path>"`, and keeps the block entity, with everything in
+it, when this block replaces a block in the tag: vanilla's `BlockBehaviour.shouldChangedStateKeepBlockEntity`, which
+lets a copper chest weather, be waxed or be scraped without losing its items. It holds for every write that changes one
+block into the other, `/setblock` and a mod's own `set_block` included, and in one direction: put each stage's block in
+the tag and the key on each stage's block for changes both ways.
+
+```json
+{ "template": "minecraft:iron_block", "keep_block_entity_from": "#mymod:crate_stages" }
+```
+
+The block entity must also be valid for the new block (`BlockEntityType.isValid`), so put every stage in one type's
+blocks: list them all where a code mod declares the type, or add them to a vanilla one with
+[`block_entity_type_add_blocks`](world/block-entities.md#extending-block-entity-validity). A block entity the new block
+is not valid for is removed without its removal side effects (**nothing in it drops**), and the new block gets a fresh
+one, as it does when the replaced block had none. Without the key, another block's block entity never stays, even one of
+the same type. Every write counts by itself, inside a transaction too: a block entity ends at the first block that does
+not keep it, and a later write to one that would have kept it does not bring it back. A tag that neither the game nor an
+installed mod has is a warning in the log, not an error: the block then keeps nothing. In code,
+`Block::keep_block_entity_from` takes the tag without the `#`.
+
 `push_reaction` sets vanilla's `BlockBehaviour.Properties.pushReaction` to `"PUSH_PULL"`, `"PUSH"`, `"POPPED"`, `"IMMOVEABLE"`, or `"IGNORE_ENTITY"`.
 
 `random_ticks` makes a block tick randomly whatever its template does, as vanilla's
@@ -596,6 +616,28 @@ survival such as wall signs and torches reads): it is calculated from `collision
 template that forces solidity on or off keeps its answer, and a block that declares no shape keeps the
 template's. This is not render solidity and not sturdy-face support.
 
+Sturdy-face support (`BlockState.isFaceSturdy`, which torches, levers, repeaters, fences and the default
+spawn rule read) comes from the same shape, `collision_shapes`, else `shapes`, face by face for the
+`FULL`, `CENTER` and `RIGID` support types. An empty collision shape supports nothing on any side, and a
+block that declares no shape keeps the template's support. A template whose vanilla class has a support
+shape of its own keeps that rule: leaves, fence gates, mud, soul sand, snow layers, shulker boxes and
+chorus flowers keep the template's support, and hanging signs take it from the outline. A block with
+scaffolding's context collision supports as `minecraft:scaffolding` does.
+
+`support_shapes` declares that shape by itself, as a `getBlockSupportShape` override does in Java, in
+the same table format. It stands over all of the above, over the block's random offset (it stays
+exactly where it is declared) and over a shape its block entity publishes, and changes nothing but
+sturdy-face support. A chain with no collision that still holds a lantern below it, but no torch on
+top:
+
+```json
+{
+  "template": "minecraft:stone",
+  "collision_shapes": { "default": [] },
+  "support_shapes": { "default": [[0.4375, 0, 0.4375, 0.5625, 0.0625, 0.5625]] }
+}
+```
+
 It likewise decides the redstone conductor bit (`BlockState.isRedstoneConductor`, which chests and
 hoppers read): the bit is set exactly when the shape (`collision_shapes`, else `shapes`) is the full
 cube, as vanilla's `isCollisionShapeFullBlock` tests, and cleared for any other shape. A template that
@@ -628,7 +670,8 @@ value tuples, malformed boxes and duplicate property names reject the mod with a
 than silently ignoring a typo. Omitted `shapes` preserves the template outline (or the connecting
 block's `thickness` outline). Omitted `collision_shapes` preserves the existing behavior: a declared
 outline also becomes collision, otherwise the template collision is retained. An explicit collision
-table can be used without an outline override, and overrides `thickness` collision too.
+table can be used without an outline override, and overrides `thickness` collision too. Omitted
+`support_shapes` leaves support on the rules above.
 
 ##### Entity-context shape declarations
 

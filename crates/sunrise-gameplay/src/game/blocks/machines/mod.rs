@@ -378,6 +378,18 @@ impl ServerGame<'_> {
             self.notify_block_menu_slot_changed(lp, pos, |_, _| None);
         }
     }
+    /// The comparators beside `pos` read it again: its block entity's data was replaced whole.
+    pub(in crate::game::server_side) fn output_signal_changed(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: Pos,
+    ) {
+        if self.output_signal_heard(lp, pos) {
+            self.with_level(lp, |b, level, ticks| {
+                b.container_changed(level, ticks, BlockPos::new(pos.0, pos.1, pos.2))
+            });
+        }
+    }
     /// Whether anything hears the output signal from `pos`: a comparator, or a mod's block.
     fn output_signal_heard(&self, lp: &crate::game::server_side::ServerTurn, pos: Pos) -> bool {
         use mod_api::__private::has_part_hook;
@@ -1866,7 +1878,7 @@ impl ServerGame<'_> {
     ) -> (View, bool) {
         let open = lp.common.lv.world.block_entities.contains_key(&key);
         if !open {
-            let slots = BlockEntity::Chest(std::mem::take(items));
+            let slots = BlockEntity::Chest(std::mem::take(items).into());
             lp.common.lv.world.block_entities.insert(key, slots);
         }
         let size = lp
@@ -1900,7 +1912,7 @@ impl ServerGame<'_> {
             lp.common.lv.world.block_entities.remove(&key)
         };
         if let Some(BlockEntity::Chest(slots)) = slots {
-            *items = slots;
+            *items = slots.items;
         }
     }
     /// `HopperBlockEntity.getItemsAtAndAbove`: adds the item entities meeting the box until one is taken whole.

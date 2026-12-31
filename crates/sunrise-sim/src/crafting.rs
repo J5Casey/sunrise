@@ -12,6 +12,7 @@ use mod_api::IngredientPredicate;
 use sunrise_core::{
     identifier::Identifier,
     nbt::{JavaString, Tag},
+    registry_aliases::{AliasRegistry, resolve},
 };
 use sunrise_items::firework::{DYE_FIREWORK_COLORS, FireworkExplosion, FireworkShape};
 use sunrise_world::item_defaults::{VANILLA_STACK_CEILING, stack_ceiling, stack_count_in_range};
@@ -115,7 +116,8 @@ impl Template {
         }
         sunrise_world::item_defaults::validate_stack(v).ok()?;
         let components = v.get("components").map(json_tag);
-        let item: Option<Arc<str>> = sunrise_world::loot::recipe_result_id(v).map(Arc::from);
+        let item: Option<Arc<str>> = sunrise_world::loot::recipe_result_id(v)
+            .map(|id| Arc::from(resolve(AliasRegistry::Item, id)));
         let made = ItemStack::from_patch(
             item.as_deref().unwrap_or("minecraft:air"),
             1,
@@ -1820,6 +1822,29 @@ impl ResolvedSources {
             .iter()
             .filter_map(|recipe| match &recipe.decoded {
                 DecodedRecipe::Station { recipe, .. } => Some(recipe),
+                _ => None,
+            })
+    }
+    /// The recipes of the type `minecraft:smithing`, vanilla's and mods' in one order.
+    pub(crate) fn smithing_recipes(
+        &self,
+    ) -> impl Iterator<Item = crate::stations::SmithingRecipe> + '_ {
+        use crate::stations::SmithingRecipe;
+        self.recipes
+            .iter()
+            .filter_map(|recipe| match &recipe.decoded {
+                DecodedRecipe::Station {
+                    recipe: ParsedStationRecipe::Smithing(smithing),
+                    ..
+                } => Some(SmithingRecipe::Vanilla(smithing.clone())),
+                DecodedRecipe::Mod(_)
+                    if recipe.recipe_type.as_deref() == Some("minecraft:smithing") =>
+                {
+                    Some(SmithingRecipe::Mod {
+                        id: qualified(&recipe.name),
+                        recipe: recipe.mod_recipe()?.clone(),
+                    })
+                }
                 _ => None,
             })
     }
