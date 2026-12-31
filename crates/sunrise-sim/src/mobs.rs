@@ -827,8 +827,8 @@ pub struct Extra {
     pub trap_time: i32,
     /// Enchantments on the equipment.
     pub gear: Option<Box<gear::Gear>>,
-    /// `Mob.dropChances` by `EquipmentSlot` (`drops::SLOTS` order) when set
-    /// explicitly; None uses the defaults of `drops::drop_chance`.
+    /// `Mob.dropChances` by `EquipmentSlot` (`drops::SLOTS` order) once a slot's
+    /// was set; None is `DropChances.DEFAULT`.
     pub drop_chances: Option<Box<[f32; 8]>>,
     /// `Zombie.canBreakDoors`.
     pub can_break_doors: bool,
