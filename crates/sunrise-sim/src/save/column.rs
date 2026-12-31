@@ -1,4 +1,7 @@
+use super::block_entity_decode::{decode_renamed_block_entity, renamed_at_block};
 use super::*;
+use sunrise_core::registry_aliases::{AliasRegistry, resolve};
+use sunrise_world::datafix::schema::Ty;
 
 /// A record's `free_tickets` from the POI file the chunk had, while the same
 /// POI is still there: a bed or job site a villager claimed stays claimed.
@@ -423,7 +426,7 @@ pub(super) fn encode_full(
                 .and_then(|x| x.block_entity_sources.iter().find(|(q, _)| q == p))
                 .map(|(_, tag)| tag);
             let source = stored.filter(|tag| {
-                crate::block_entity_nbt::id(tag).as_deref() == Some(block_entity_id(e, &block))
+                crate::block_entity_nbt::id(tag).as_deref() == Some(e.id())
             });
             let pending = extras.and_then(|x| x.pending_loot.get(p));
             let lock = source.and_then(|tag| tag.get("lock"));
@@ -881,15 +884,16 @@ fn decode_column(
                 extras.block_entity_order.push(at);
             }
             let int = |k: &str| number(e.get(k)).map(|v| v as i32);
-            let decoded = if let (Some(x), Some(y), Some(z)) = (int("x"), int("y"), int("z")) {
-                let state = chunk.block(x & 15, y, z & 15);
-                registry
-                    .state(state)
-                    .and_then(|block| decode_block_entity_for_block(e, &block.name, &unsettled))
-                    .map(|(_, be)| (block_entity_pos((x, y, z), [chunk.x, chunk.z]), be))
-            } else {
-                None
-            };
+            let at = int("x").zip(int("y")).zip(int("z"));
+            let block = at.and_then(|((x, y), z)| {
+                let state = registry.state(chunk.block(x & 15, y, z & 15))?;
+                Some(((x, y, z), state.name.as_str()))
+            });
+            let e = &*renamed_at_block(e, block.map_or("", |(_, name)| name));
+            let decoded = block.and_then(|(pos, name)| {
+                let (_, be) = decode_renamed_block_entity(e, name, None, &unsettled)?;
+                Some((block_entity_pos(pos, [chunk.x, chunk.z]), be))
+            });
             match decoded {
                 Some(be) => {
                     if let Ok(Some(data)) = attachment_compound(e.get(ATTACHMENTS_KEY)) {
@@ -963,6 +967,7 @@ fn decode_column(
     }
     if let Some(t) = tables {
         extras.block_ticks = read_ticks(tag.get("block_ticks"), (*x, *z), |n| {
+            let n = resolve(AliasRegistry::Block, n);
             t.block_ids.get(n).map(|&i| u32::from(i))
         });
         extras.fluid_ticks = read_ticks(tag.get("fluid_ticks"), (*x, *z), fluid_id);
@@ -1067,15 +1072,19 @@ pub fn decode_proto(
             }
         }
     }
-    let list = |key: &str| match root.tag.get(key) {
-        Some(Tag::List(list)) => list.clone(),
+    let list = |key: &str, ty| match root.tag.get(key) {
+        Some(Tag::List(list)) => {
+            let mut list = list.clone();
+            list.iter_mut().for_each(|value| rename_aliases(ty, value));
+            list
+        }
         _ => Vec::new(),
     };
     Some(SavedProto {
         column,
         decorated: status >= ChunkStatus::Features,
-        block_entities: list("block_entities"),
-        entities: list("entities"),
+        block_entities: list("block_entities", Ty::BlockEntity),
+        entities: list("entities", Ty::EntityTree),
     })
 }
 

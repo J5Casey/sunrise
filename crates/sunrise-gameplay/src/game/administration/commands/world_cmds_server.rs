@@ -7,6 +7,7 @@ use crate::game::commands::world_cmds::text_error;
 use crate::game::server_side::minecarts_server::CartHit;
 use sunrise_core::nbt::Tag;
 use sunrise_core::random::RandomSource;
+use sunrise_core::registry_aliases::{AliasRegistry, read};
 use sunrise_game_data::text::Text;
 use sunrise_gameplay_common::game::creatures::KnownCause;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
@@ -14,6 +15,10 @@ use sunrise_sim::{
     mobs::{Damage, Who},
     scoreboard_cmd::Tracker,
 };
+
+#[cfg(test)]
+#[path = "particle_alias_tests.rs"]
+mod particle_alias_tests;
 
 impl crate::game::ServerGame<'_> {
     /// ServerRecipeBook.addRecipes/removeRecipes for the player in place: how
@@ -94,13 +99,11 @@ impl crate::game::ServerGame<'_> {
                             }
                             _ => String::new(),
                         };
-                        let id = if id.contains(':') {
-                            id
-                        } else {
-                            format!("minecraft:{id}")
-                        };
+                        let id = read(AliasRegistry::Item, &id)
+                            .map_err(|_| err("particle.invalidOptions", &[&spec]))?;
                         Some(ServerParticle::item(sunrise_items::items::ItemStack::new(
-                            &id, 1,
+                            id.as_str(),
+                            1,
                         )))
                     }
                     ParticleType::ItemSlime
