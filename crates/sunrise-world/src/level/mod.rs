@@ -1846,7 +1846,12 @@ impl Behaviours {
     }
     /// Whether the exported vanilla support cache can answer for this state.
     pub fn has_cached_support(&self, state: BlockStateId) -> bool {
-        !self.data(state).dynamic_shape && self.facts(state).sturdy & (1 << 30) == 0
+        self.declares_support(state)
+            || !self.data(state).dynamic_shape && self.facts(state).sturdy & (1 << 30) == 0
+    }
+    /// Whether the block's own `support_shapes` answer `isFaceSturdy` at every position.
+    pub fn declares_support(&self, state: BlockStateId) -> bool {
+        self.has_flag(state, data::state_flags::SUPPORT_SHAPE)
     }
     /// `isFaceSturdy(level, pos, direction, FULL)` from the empty-level cache.
     pub fn is_face_sturdy(&self, state: BlockStateId, direction: Direction) -> bool {
