@@ -182,99 +182,113 @@ pub fn decode_end_gateway(tag: &Tag) -> crate::containers::EndGateway {
         exact_teleport: crate::entity_nbt::flag(tag, "ExactTeleport"),
     }
 }
-/// The keys `ItemStackWithSlot.CODEC` reads from an `Items` row.
-const ITEM_ROW_KEYS: [&str; 4] = ["Slot", "id", "count", "components"];
-
-/// The stack of an `Items` row, when the row holds nothing else: either the exact form a stack
-/// saves as, or a shorter one `ItemStack.CODEC` reads as the same stack (`id:"coal"` without
-/// its namespace, no `count`, an empty `components`). A row with a key or a value the codec
-/// does not read is None, so nothing in it is lost. The stack is settled against `catalog`.
-fn modeled_row_stack(
-    raw: &Tag,
-    slot_tag: Tag,
-    catalog: &crate::items::Items,
-) -> Option<crate::items::ItemStack> {
-    let Tag::Compound(row) = raw else {
+/// The row a chunk load reads: the item or component of a mod that is not installed stays.
+fn saved_item_row(row: &Tag) -> Option<Tag> {
+    sunrise_items::item_nbt::readable_item_row(
+        row,
+        |component| !component.starts_with("minecraft:"),
+        |_| true,
+    )
+}
+/// `tag` with only the `Items` rows `ContainerHelper.loadAllItems` puts into the container of
+/// `block`, each as `read` leaves it; None for a mod's block entity without item slots.
+fn with_readable_rows(tag: &Tag, block: &str, read: impl Fn(&Tag) -> Option<Tag>) -> Option<Tag> {
+    let is_mod = test_declared()
+        || text(tag.get("id")).is_some_and(|id| crate::block_entity_types::declared(&id));
+    let slots = is_mod.then(|| block_mod_item_slots(block));
+    let Tag::Compound(map) = tag else {
         return None;
     };
-    if row.get_str("Slot") != Some(&slot_tag) {
+    if slots == Some(0) {
         return None;
     }
-    let mut stack = item_from_nbt_as_written(raw)?;
-    let mut as_written = Tag::from(&stack);
-    if let Tag::Compound(fields) = &mut as_written {
-        fields.insert("Slot".into(), slot_tag);
+    let mut map = map.clone();
+    if is_mod {
+        crate::block_entity_nbt::lift_items(&mut map, block_entity_encode::mod_items_path(block));
     }
-    if raw != &as_written {
-        let read = ITEM_ROW_KEYS
-            .iter()
-            .filter(|key| row.get_str(key).is_some())
-            .count();
-        if read != row.len() {
-            return None;
-        }
-        // A mod's component keeps its saved value; the codec's own check is for vanilla's.
-        stack = sunrise_items::item_nbt::item_from_persistent_nbt_with(
-            raw,
-            |component| !component.starts_with("minecraft:"),
-            |_| true,
-        )
-        .ok()?;
+    if let Some(Tag::List(rows)) = map.get_str_mut("Items") {
+        rows.retain_mut(|row| {
+            let in_range = slots.is_none_or(|slots| {
+                crate::block_entity_nbt::saved_item_slot(row).is_some_and(|slot| slot < slots)
+            });
+            match read(row).filter(|_| in_range) {
+                Some(readable) => {
+                    *row = readable;
+                    true
+                }
+                None => false,
+            }
+        });
     }
+    Some(Tag::Compound(map))
+}
+/// The stack of an `Items` row, settled against `catalog`; None for a row that holds none.
+fn row_stack(raw: &Tag, catalog: &crate::items::Items) -> Option<crate::items::ItemStack> {
+    let row = saved_item_row(raw)?;
+    let mut stack = sunrise_items::item_nbt::item_from_persistent_nbt_with(
+        &row,
+        |component| !component.starts_with("minecraft:"),
+        |_| true,
+    )
+    .ok()
+    .or_else(|| item_from_nbt_as_written(&row))?;
     stack.settle(catalog);
     Some(stack)
 }
-/// For each of `entries`, the slot and stack the engine models for it. None for a row that
-/// stays the mod's own: one outside `0..slots`, one of several for a slot, or one
-/// [`modeled_row_stack`] refuses.
+/// Each modeled slot's row index and stack: its last row that holds one.
 fn modeled_rows(
     entries: &[Tag],
     slots: usize,
     catalog: &crate::items::Items,
-) -> Vec<Option<(usize, crate::items::ItemStack)>> {
-    use crate::block_entity_nbt::{item_slot_tag, saved_item_slot};
-    let mut occurrences: HashMap<usize, u8> = HashMap::new();
-    for slot in entries.iter().filter_map(saved_item_slot) {
-        let count = occurrences.entry(slot).or_insert(0);
-        *count = count.saturating_add(1);
+) -> std::collections::BTreeMap<usize, (usize, crate::items::ItemStack)> {
+    let mut last = std::collections::BTreeMap::new();
+    for (index, raw) in entries.iter().enumerate() {
+        if let Some(slot) =
+            crate::block_entity_nbt::saved_item_slot(raw).filter(|slot| *slot < slots)
+            && let Some(stack) = row_stack(raw, catalog)
+        {
+            last.insert(slot, (index, stack));
+        }
     }
-    entries
-        .iter()
-        .map(|raw| {
-            let slot = saved_item_slot(raw)
-                .filter(|slot| *slot < slots && occurrences.get(slot) == Some(&1))?;
-            Some((slot, modeled_row_stack(raw, item_slot_tag(slot)?, catalog)?))
-        })
-        .collect()
+    last
 }
-/// Write the top-level `Items` rows the engine models as a save of their stacks, so a merge with
-/// the live rows restores nothing of a stack: no short key (`damage`) beside its full one
-/// (`minecraft:damage`), and no component equal to the item's own.
+/// Reduce the top-level `Items` to one row for each modeled slot, as a save of its stack, so a
+/// merge with the live rows restores nothing the load dropped: no short component name
+/// (`damage`) beside its full one (`minecraft:damage`), and no component equal to the item's own.
 fn spell_out_modeled_rows(map: &mut Compound, slots: usize, catalog: &crate::items::Items) {
     if slots == 0 {
         return;
     }
     if let Some(Tag::List(entries)) = map.get_str_mut("Items") {
         let modeled = modeled_rows(entries, slots, catalog);
+        let mut indices = 0..;
         // Not from the encoder cache, as the loaded baseline.
         sunrise_items::item_data::encoder_cache::encoding_live(|| {
-            for (row, modeled) in entries.iter_mut().zip(modeled) {
-                if let Some((slot, stack)) = modeled
-                    && let Some(saved) = block_entity_encode::mod_item_row(slot, &stack, catalog)
-                {
+            entries.retain_mut(|row| {
+                let index = indices.next();
+                let Some((slot, (kept, stack))) = crate::block_entity_nbt::saved_item_slot(row)
+                    .and_then(|slot| modeled.get_key_value(&slot))
+                else {
+                    return false;
+                };
+                if index != Some(*kept) {
+                    return false;
+                }
+                if let Some(saved) = block_entity_encode::mod_item_row(*slot, stack, catalog) {
                     *row = saved;
                 }
-            }
+                true
+            });
         });
     }
 }
 /// A mod's block entity: its compound without `id`, the position, the chunk-only `keepPacked`
 /// and an empty `components` patch (save writes them back), and
 /// (when `mod_item_slots > 0`) the `Items` rows within `0..mod_item_slots`
-/// that hold a stack and nothing else as modeled slots, in full or in short form.
+/// that `ItemStackWithSlot.CODEC` reads as a stack as modeled slots, the last one of each slot.
 /// Slotless holders (`mod_item_slots == 0`) keep `Items` verbatim in `nbt`,
-/// and rows outside `0..mod_item_slots`, duplicates, invalid rows, rows with
-/// other keys, and slotless entries stay verbatim in `nbt`.
+/// and rows outside `0..mod_item_slots` and rows of a slot no stack takes stay verbatim in `nbt`
+/// (a load into a running world drops them first: [`with_readable_rows`]).
 /// A declared nested `items_path` is lifted to the top-level `Items` first.
 /// The game sizes the modeled vector to its declared container when the entity loads.
 pub(super) fn decode_mod_block_entity(
@@ -305,17 +319,17 @@ pub(super) fn decode_mod_block_entity(
     if mod_item_slots > 0 {
         let key = "Items".into();
         if let Some(Tag::List(entries)) = nbt.get_mut(&key) {
-            let mut modeled = modeled_rows(entries, mod_item_slots, catalog).into_iter();
-            entries.retain(|_| {
-                let Some((slot, stack)) = modeled.next().flatten() else {
-                    return true;
-                };
-                if items.len() <= slot {
-                    items.resize(slot + 1, None);
-                }
-                items[slot] = Some(stack);
-                false
+            let modeled = modeled_rows(entries, mod_item_slots, catalog);
+            entries.retain(|row| {
+                crate::block_entity_nbt::saved_item_slot(row)
+                    .is_none_or(|slot| !modeled.contains_key(&slot))
             });
+            if let Some((last, _)) = modeled.last_key_value() {
+                items.resize(last + 1, None);
+            }
+            for (slot, (_, stack)) in modeled {
+                items[slot] = Some(stack);
+            }
             if entries.is_empty() && !items.is_empty() {
                 nbt.remove(&key);
             }
@@ -416,18 +430,31 @@ pub fn decode_block_entity_for_block(
     block: &str,
     items: &crate::items::Items,
 ) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
-    decode_block_entity_replacing(tag, block, None, items)
+    decode_renamed_block_entity(&renamed_at_block(tag, block), block, None, items)
 }
 
-/// Like [`decode_block_entity_for_block`], retaining mutable set history when
-/// reading new NBT onto an existing trial spawner.
+/// Like [`decode_block_entity_for_block`] for NBT loaded into a running world: `Items` rows are
+/// read against the live registries, and an existing trial spawner keeps its mutable set history.
 pub fn decode_block_entity_replacing(
     tag: &Tag,
     block: &str,
     previous: Option<&crate::containers::BlockEntity>,
     items: &crate::items::Items,
 ) -> Option<((i32, i32, i32), crate::containers::BlockEntity)> {
-    decode_renamed_block_entity(&renamed_at_block(tag, block), block, previous, items)
+    let renamed = renamed_at_block(tag, block);
+    let registered = with_readable_rows(&renamed, block, |row| {
+        sunrise_items::item_nbt::readable_item_row(
+            row,
+            |component| sunrise_protocol::item::custom::id(component).is_some(),
+            |item| items.get(item).is_some(),
+        )
+    });
+    decode_renamed_block_entity(
+        registered.as_ref().unwrap_or(&renamed),
+        block,
+        previous,
+        items,
+    )
 }
 
 /// The saved `tag` of an entity at `block`, with every aliased registry ID renamed.
@@ -850,6 +877,10 @@ mod tests {
     fn decode(tag: &Tag) -> ModBlockEntity {
         decode_mod_block_entity("test:vault".into(), tag, 9, &[], &Default::default()).unwrap()
     }
+    /// Loaded into the declared container of a block in a running world.
+    fn load(tag: &Tag) -> ModBlockEntity {
+        decode(&with_readable_rows(tag, "test:vault", saved_item_row).unwrap())
+    }
     fn save(entity: &ModBlockEntity) -> Tag {
         block_entity_encode::encode(
             (1, 2, 3),
@@ -902,34 +933,108 @@ mod tests {
         assert!(loaded.nbt.get_str("Items").is_none());
     }
 
+    /// `ItemStackWithSlot.CODEC` per row (`resultOrPartial`): a refused `count` is 1, a refused
+    /// component is left out, and a row without an item or a slot of the container is dropped.
     #[test]
-    fn rows_that_are_no_plain_stack_stay_the_mods_own() {
+    fn invalid_rows_load_as_vanilla_loads_them() {
         let _declared = DeclaredContainer::new(9, &[]);
-        for row in [
-            r#"{Slot:0b,id:"coal",note:"mine"}"#,
-            r#"{Slot:0b,id:"coal",Count:4b}"#,
-            r#"{Slot:0b,id:"coal",count:0}"#,
-            r#"{Slot:0b,id:"coal",count:100}"#,
-            r#"{Slot:0b,id:"coal",count:"4"}"#,
-            r#"{Slot:0b,id:"coal",components:5}"#,
-            r#"{Slot:0b,id:"coal",components:{"minecraft:no_such_component":1}}"#,
-            r#"{Slot:0b,id:"air"}"#,
-            r#"{Slot:0b,id:"Not An Id"}"#,
-            r#"{Slot:0b,id:5}"#,
-            r#"{Slot:0b,energy:5}"#,
-            r#"{Slot:9b,id:"coal"}"#,
-            r#"{Slot:0,id:"coal"}"#,
-            r#"{id:"coal"}"#,
+        for (row, loaded) in [
+            (r#"{Slot:0b,id:"coal",count:0}"#, Some(1)),
+            (r#"{Slot:0b,id:"coal",count:100}"#, Some(1)),
+            (r#"{Slot:0b,id:"coal",count:"4"}"#, Some(1)),
+            (r#"{Slot:0b,id:"coal",count:3,components:5}"#, Some(3)),
+            (
+                r#"{Slot:0b,id:"minecraft:coal",count:3,components:{"minecraft:no_such_component":1}}"#,
+                Some(3),
+            ),
+            (
+                r#"{Slot:0b,id:"coal",count:3,components:{repair_cost:-1,"!nope":{},"Bad Key":1}}"#,
+                Some(3),
+            ),
+            (r#"{Slot:0b,id:"air"}"#, None),
+            (r#"{Slot:0b,id:"Not An Id"}"#, None),
+            (r#"{Slot:0b,id:5}"#, None),
+            (r#"{Slot:0b,energy:5}"#, None),
+            (r#"{Slot:9b,id:"coal"}"#, None),
+            (r#"{Slot:-1b,id:"coal"}"#, None),
+            (r#"{raw:"no slot"}"#, None),
         ] {
-            let tag = vault(&format!("[{row}]"));
-            let loaded = decode(&tag);
-            assert!(loaded.items.is_empty(), "{row}");
-            assert_eq!(save(&loaded).get("Items"), tag.get("Items"), "{row}");
+            let source = vault(&format!(r#"[{{Slot:1b,id:"stone"}},{row}]"#));
+            let live = load(&source);
+            let stacks = [
+                loaded.map(|count| ItemStack::new("minecraft:coal", count)),
+                Some(ItemStack::new("minecraft:stone", 1)),
+            ];
+            assert_eq!(live.items.as_slice(), stacks, "{row}");
+            assert!(live.nbt.get_str("Items").is_none(), "{row}");
+            let saved = save(&live);
+            let chunk = overlay_block_entity_source(
+                &source,
+                &BlockEntity::Mod(Box::new(live)),
+                "test:vault",
+                &saved,
+                &Default::default(),
+            );
+            assert_eq!(load(&chunk).items.as_slice(), stacks, "{row}");
+            let Some(Tag::List(rows)) = chunk.get("Items") else {
+                panic!("no item list for {row}");
+            };
+            assert_eq!(rows.len(), stacks.iter().flatten().count(), "{row}");
         }
-        let twice = vault(r#"[{Slot:0b,id:"coal"},{Slot:0b,id:"stone"}]"#);
-        let loaded = decode(&twice);
-        assert!(loaded.items.is_empty());
-        assert_eq!(save(&loaded).get("Items"), twice.get("Items"));
+        // A chunk load leaves the rows that are no stack of the container on disk.
+        let opaque = vault(r#"[{Slot:0b,energy:5},{Slot:9b,id:"coal"}]"#);
+        assert_eq!(save(&decode(&opaque)).get("Items"), opaque.get("Items"));
+    }
+
+    /// `ContainerHelper.loadAllItems`: other keys are ignored and the last stack of a slot wins.
+    #[test]
+    fn rows_with_other_keys_or_a_repeated_slot_load_as_vanilla_loads_them() {
+        let _declared = DeclaredContainer::new(9, &[]);
+        for (rows, item, count) in [
+            (r#"{Slot:0b,id:"coal",count:2,more:1b}"#, "coal", 2),
+            (r#"{Slot:0b,id:"coal",Count:4b}"#, "coal", 1),
+            (
+                r#"{Slot:0b,id:"coal"},{Slot:0b,id:"stone",count:3}"#,
+                "stone",
+                3,
+            ),
+            (
+                r#"{Slot:0b,id:"stone",count:3},{Slot:0b,id:"coal",more:1b}"#,
+                "coal",
+                1,
+            ),
+            (r#"{Slot:0b,id:"coal"},{Slot:0b,energy:5}"#, "coal", 1),
+            (r#"{Slot:0b,id:"coal"},{Slot:0b,id:"air"}"#, "coal", 1),
+            (r#"{Slot:0b,energy:5},{Slot:0b,id:"coal"}"#, "coal", 1),
+            (r#"{id:"coal",count:2}"#, "coal", 2),
+            (r#"{Slot:0,id:"coal"}"#, "coal", 1),
+            (r#"{Slot:256,id:"coal"}"#, "coal", 1),
+            (r#"{Slot:"x",id:"coal"}"#, "coal", 1),
+            (r#"{id:"coal"},{Slot:0b,id:"stone"}"#, "stone", 1),
+            (r#"{id:"coal"},{Slot:0,id:"stone"}"#, "stone", 1),
+            (r#"{Slot:0b,id:"stone"},{id:"coal"}"#, "coal", 1),
+            (r#"{Slot:0b,id:"stone"},{Slot:0.5d,id:"coal"}"#, "coal", 1),
+        ] {
+            let source = vault(&format!("[{rows}]"));
+            let loaded = decode(&source);
+            let stack = ItemStack::new(&format!("minecraft:{item}"), count);
+            assert_eq!(loaded.items.as_slice(), [Some(stack)], "{rows}");
+            assert!(loaded.nbt.get_str("Items").is_none(), "{rows}");
+
+            let saved = save(&loaded);
+            let expected = parse(&format!(
+                r#"[{{Slot:0b,id:"minecraft:{item}",count:{count}}}]"#
+            ));
+            assert_eq!(saved.get("Items"), Some(&expected), "{rows}");
+            let chunk = overlay_block_entity_source(
+                &source,
+                &BlockEntity::Mod(Box::new(loaded)),
+                "test:vault",
+                &saved,
+                &Default::default(),
+            );
+            assert_eq!(chunk.get("Items"), Some(&expected), "{rows}");
+        }
     }
 
     /// `PatchedDataComponentMap.fromPatch` drops a component equal to the item's own, so what a
@@ -953,6 +1058,12 @@ mod tests {
             r#"{Slot:0b,id:"minecraft:stone",count:1,components:{"minecraft:max_stack_size":64}}"#,
             r#"{Slot:0b,id:"stone",components:{max_stack_size:64}}"#,
             r#"{Slot:0b,id:"stone",components:{"!food":{}}}"#,
+            r#"{Slot:0b,id:"stone",more:1b,components:{max_stack_size:64}}"#,
+            r#"{Slot:0b,id:"dirt"},{Slot:0b,id:"stone",components:{max_stack_size:64}}"#,
+            r#"{id:"stone",components:{max_stack_size:64}}"#,
+            r#"{Slot:256,id:"stone",components:{max_stack_size:64}}"#,
+            r#"{Slot:0b,id:"stone",count:100,components:{max_stack_size:64,nope:1}}"#,
+            r#"{Slot:0b,id:"stone",components:{max_stack_size:64}},{Slot:0b,id:"air"}"#,
         ] {
             let source = vault(&format!("[{rows}]"));
             let mut live =
@@ -985,7 +1096,7 @@ mod tests {
     fn a_changed_short_form_stack_saves_only_its_live_value() {
         let _declared = DeclaredContainer::new(9, &[]);
         let source = vault(
-            r#"[{Slot:0b,id:"diamond_sword",components:{damage:5}},{Slot:1b,id:"coal"},{Slot:2b,id:"coal",note:"mine"}]"#,
+            r#"[{Slot:0b,id:"diamond_sword",components:{damage:5}},{Slot:1b,id:"coal"},{Slot:2b,id:"coal",note:"mine"},{Slot:3b,raw:"mine"}]"#,
         );
         let mut live = decode(&source);
         let chunk_save = |live: &ModBlockEntity| {
@@ -1003,8 +1114,69 @@ mod tests {
         assert_eq!(
             chunk_save(&live).get("Items"),
             Some(&parse(
-                r#"[{Slot:0b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":6}},{Slot:1b,id:"minecraft:coal",count:7},{Slot:2b,id:"coal",note:"mine"}]"#
+                r#"[{Slot:0b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":6}},{Slot:1b,id:"minecraft:coal",count:7},{Slot:2b,id:"minecraft:coal",count:1},{Slot:3b,raw:"mine"}]"#
             ))
         );
+    }
+
+    /// An aliased item ID in a container row must be renamed before `readable_item_row` checks
+    /// the live catalog, so both a chunk load and a running-world command keep the stack.
+    #[test]
+    fn an_aliased_item_in_a_container_row_survives_load_and_replace() {
+        use sunrise_core::registry_aliases::{AliasRegistry, scope};
+        let _aliases = scope(&[
+            (AliasRegistry::Item, "demo:old_gem", "demo:gem"),
+            (
+                AliasRegistry::BlockEntityType,
+                "test:old_vault",
+                "test:vault",
+            ),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("items.json"),
+            r#"{"demo:gem":{"minecraft:max_stack_size":64}}"#,
+        )
+        .unwrap();
+        let items = crate::items::Items::catalog(
+            root.path(),
+            &sunrise_world::loot::PackOverlay::NONE,
+            &sunrise_world::item_defaults::read(root.path()).unwrap(),
+        )
+        .unwrap();
+
+        let chest = parse(
+            r#"{id:"minecraft:chest",x:1,y:2,z:3,Items:[{Slot:0b,id:"demo:old_gem",count:3}]}"#,
+        );
+        for (_, loaded) in [
+            decode_block_entity_for_block(&chest, "minecraft:chest", &items).unwrap(),
+            decode_block_entity_replacing(&chest, "minecraft:chest", None, &items).unwrap(),
+        ] {
+            let BlockEntity::Chest(slots) = loaded else {
+                panic!("expected chest, got {loaded:?}");
+            };
+            assert_eq!(slots[0], Some(ItemStack::new("demo:gem", 3)));
+        }
+
+        let _declared = DeclaredContainer::new(9, &[]);
+        let _types =
+            crate::block_entity_types::scope(crate::block_entity_types::BlockEntityTypes::new(
+                [("test:vault".into(), "test:vault".into())].into(),
+                vec!["test:vault".into()],
+                ["test:vault".into()],
+            ));
+        let mod_vault = parse(
+            r#"{id:"test:old_vault",x:1,y:2,z:3,Items:[{Slot:0b,id:"demo:old_gem",count:4}]}"#,
+        );
+        for (_, loaded) in [
+            decode_block_entity_for_block(&mod_vault, "test:vault", &items).unwrap(),
+            decode_block_entity_replacing(&mod_vault, "test:vault", None, &items).unwrap(),
+        ] {
+            let BlockEntity::Mod(vault) = loaded else {
+                panic!("expected mod container, got {loaded:?}");
+            };
+            assert_eq!(vault.id(), "test:vault");
+            assert_eq!(vault.items[0], Some(ItemStack::new("demo:gem", 4)));
+        }
     }
 }
