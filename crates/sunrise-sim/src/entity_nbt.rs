@@ -4304,7 +4304,8 @@ fn write_axolotl_memories(m: &Mob, map: &mut EntityTagWriter) {
     );
 }
 
-fn write_armadillo_memories(m: &Mob, map: &mut EntityTagWriter) {
+/// The memories with a codec that an armadillo's or a camel's brain may hold.
+fn write_animal_memories(m: &Mob, map: &mut EntityTagWriter) {
     // Brain.pack writes the registered memories that have a codec. Start from
     // those slots so old saves cannot keep a runtime-only memory through a load.
     map.remove_str("Brain");
@@ -4334,7 +4335,7 @@ fn write_armadillo_memories(m: &Mob, map: &mut EntityTagWriter) {
     );
 }
 
-pub(crate) fn restore_armadillo_memories(m: &mut Mob, tag: &Tag) {
+pub(crate) fn restore_animal_memories(m: &mut Mob, tag: &Tag) {
     let Some(b) = m.extra.animal_brain.as_deref_mut() else {
         return;
     };
@@ -4349,11 +4350,14 @@ pub(crate) fn restore_armadillo_memories(m: &mut Mob, tag: &Tag) {
         memory("minecraft:is_panicking"),
         boolean,
     );
-    unpack_brain_memory(
-        &mut b.mem.danger_detected_recently,
-        memory("minecraft:danger_detected_recently"),
-        boolean,
-    );
+    // Only the armadillo's brain registers it.
+    if b.kind == crate::mobs::animal_brain::Kind::Armadillo {
+        unpack_brain_memory(
+            &mut b.mem.danger_detected_recently,
+            memory("minecraft:danger_detected_recently"),
+            boolean,
+        );
+    }
     for (key, slot) in [
         (
             "minecraft:temptation_cooldown_ticks",
