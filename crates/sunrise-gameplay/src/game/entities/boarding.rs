@@ -21,7 +21,6 @@ use sunrise_sim::lan::{
 };
 use sunrise_sim::store::{
     entity_store::StoreView,
-    family::Family,
     key::EntityKey,
     level_lifetime::{LevelInstance, LevelPin, LevelRegistryPin as _},
     occupant::ServerOccupant,
