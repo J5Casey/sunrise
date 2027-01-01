@@ -689,30 +689,7 @@ impl crate::game::ServerGame<'_> {
         lp.common.pl.previous_mode = level
             .previous_game_mode
             .map(sunrise_gameplay_common::game_modes::mode_from_id);
-        let mut inventory = self.load_saved_inventory(lp, &level);
-        if lp.common.pl.creative && level.inventory.is_empty() && level.position.is_none() {
-            for (i, name) in [
-                "minecraft:grass_block",
-                "minecraft:stone",
-                "minecraft:oak_planks",
-                "minecraft:glass",
-                "minecraft:torch",
-                "minecraft:oak_log",
-                "minecraft:chest",
-                "minecraft:furnace",
-                "minecraft:diamond_pickaxe",
-            ]
-            .iter()
-            .enumerate()
-            {
-                inventory[i] = Some(ItemStack {
-                    item: Arc::from(*name),
-                    count: 1,
-                    damage: 0,
-                    extra: None,
-                });
-            }
-        }
+        let inventory = self.load_saved_inventory(lp, &level);
         let (yaw, pitch) = self
             .common
             .options

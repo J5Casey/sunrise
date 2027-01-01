@@ -1341,7 +1341,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_killed_non_living_entity_is_not_visible_until_an_abort_restores_it() {
         use super::super::native_entity_refs::tests::{
-            bind_local_player, prepare_entity_ticking_neighborhood, with_game_at,
+            prepare_entity_ticking_neighborhood, with_game_at,
         };
         use super::super::native_guest_turn_tests::{with_guest_body, with_guests_at};
         use std::sync::{
@@ -1357,7 +1357,6 @@ mod tests {
         use sunrise_sim::{
             entities::ExperienceOrb,
             lan::{Out, PlayerSender},
-            motion::PlayerMotion,
         };
 
         let root = crate::prepared_test_root::prepared_root(&[SERVER_INPUTS, WORLDGEN_INPUTS]);
@@ -1397,7 +1396,74 @@ mod tests {
             }
         }
 
-        // 1. Killing the orb inside `player_xp_change` makes `host_take_orb` return `false`.
+        // A guest takes an orb that `mods` kill inside the pickup: whether `TakeItemEntity` was sent.
+        let take_killed_orb =
+            |mods: mod_api::Mods, orb_id_heard: &AtomicU32, killed: &AtomicBool| {
+                let mut sent_take = false;
+                mod_platform::testing::with_mods(mods, || {
+                    with_guests_at(root.clone(), |game| {
+                        game.with_turn(|game, lp| {
+                            prepare_entity_ticking_neighborhood(
+                                game,
+                                lp,
+                                sunrise_core::position::ChunkPos::new(0, 0),
+                            );
+                        });
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let at = [3.0, 64.0, 5.0];
+                        let (conn, guest_entity_id, guest_uuid, guest_name) = {
+                            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                            hub.guests.update(0, |guest| {
+                                guest.sender = PlayerSender::new(tx, Default::default());
+                                guest.loaded = true;
+                            });
+                            (
+                                hub.guests[0].conn,
+                                hub.guests[0].entity_id,
+                                hub.guests[0].uuid,
+                                hub.guests[0].name.clone(),
+                            )
+                        };
+                        with_guest_body(game, conn, |parts| parts.seed(at));
+                        game.with_turn(|game, lp| {
+                            let orb_id = game.take_entity_id();
+                            orb_id_heard.store(orb_id, Ordering::Relaxed);
+                            let orb_at = Vec3::new(at[0], at[1], at[2]);
+                            let (base, _) =
+                                admit_parts(orb_id, "minecraft:experience_orb", orb_at, 0.0);
+                            let orb_key = admit_body(game, lp, base, |bodies, key| {
+                                let mut orb = ExperienceOrb::new(orb_at, 5);
+                                orb.count = 2;
+                                bodies.orbs.insert(key, orb);
+                            });
+                            let _ = rx.try_iter().count();
+                            assert!(
+                                !game.guest_take_orb(
+                                    lp,
+                                    conn,
+                                    guest_entity_id,
+                                    at,
+                                    guest_uuid,
+                                    &guest_name,
+                                    orb_key
+                                ),
+                                "guest_take_orb must return false when a callback kills the orb"
+                            );
+                            assert!(killed.load(Ordering::Relaxed));
+                            assert!(!lp.common.lv.bodies.orbs.contains(orb_key));
+                            sent_take = rx.try_iter().any(|out| {
+                                let Out::Packet(body) = out else {
+                                    return false;
+                                };
+                                Reader::new(&body).varint().ok() == Some(TAKE_ITEM_ENTITY)
+                            });
+                        });
+                    });
+                });
+                sent_take
+            };
+
+        // 1. Killing the orb inside `player_xp_change` makes `guest_take_orb` return `false`.
         let callback_orb_id = Arc::new(AtomicU32::new(0));
         let callback_killed = Arc::new(AtomicBool::new(false));
         let mods = vec![mod_api::ModEntry::new(
@@ -1408,34 +1474,7 @@ mod tests {
             }),
         )]
         .into();
-        mod_platform::testing::with_mods(mods, || {
-            with_prepared_resident_game(Box::new(|game| {
-                game.with_turn(|game, lp| {
-                    let at = Vec3::new(0.5, 70.0, 0.5);
-                    let console_body = Box::new(PlayerMotion::new(game.motion, at));
-                    game.with_console_body(lp, console_body, |game, lp| {
-                        bind_local_player(game, lp, 20, 123);
-                        game.server.players.forged_actor().name = Some("OrbProbe".into());
-                        lp.pl.xp_delay = 0;
-                        lp.common.pl.experience = Default::default();
-                        let orb_id = game.take_entity_id();
-                        callback_orb_id.store(orb_id, Ordering::Relaxed);
-                        let (base, _) = admit_parts(orb_id, "minecraft:experience_orb", at, 0.0);
-                        let orb_key = admit_body(game, lp, base, |bodies, key| {
-                            let mut orb = ExperienceOrb::new(at, 5);
-                            orb.count = 2;
-                            bodies.orbs.insert(key, orb);
-                        });
-                        assert!(
-                            !game.host_take_orb(lp, orb_key),
-                            "host_take_orb must return false when a callback kills the orb"
-                        );
-                        assert!(callback_killed.load(Ordering::Relaxed));
-                        assert!(!lp.common.lv.bodies.orbs.contains(orb_key));
-                    })
-                })
-            }));
-        });
+        take_killed_orb(mods, &callback_orb_id, &callback_killed);
 
         // 2. Killing the orb inside `player_exp_cooldown_change` prevents guest `TakeItemEntity`.
         struct KillOrbOnCooldown {
@@ -1468,69 +1507,11 @@ mod tests {
             }),
         )]
         .into();
-        mod_platform::testing::with_mods(guest_mods, || {
-            with_guests_at(root.clone(), |game| {
-                game.with_turn(|game, lp| {
-                    prepare_entity_ticking_neighborhood(
-                        game,
-                        lp,
-                        sunrise_core::position::ChunkPos::new(0, 0),
-                    );
-                });
-                let (tx, rx) = std::sync::mpsc::channel();
-                let at = [3.0, 64.0, 5.0];
-                let (conn, guest_entity_id, guest_uuid, guest_name) = {
-                    let hub = &mut game.server.lan.as_mut().unwrap().hub;
-                    hub.guests.update(0, |guest| {
-                        guest.sender = PlayerSender::new(tx, Default::default());
-                        guest.loaded = true;
-                    });
-                    (
-                        hub.guests[0].conn,
-                        hub.guests[0].entity_id,
-                        hub.guests[0].uuid,
-                        hub.guests[0].name.clone(),
-                    )
-                };
-                with_guest_body(game, conn, |parts| parts.seed(at));
-                game.with_turn(|game, lp| {
-                    let orb_id = game.take_entity_id();
-                    guest_orb_id.store(orb_id, Ordering::Relaxed);
-                    let orb_at = Vec3::new(at[0], at[1], at[2]);
-                    let (base, _) = admit_parts(orb_id, "minecraft:experience_orb", orb_at, 0.0);
-                    let orb_key = admit_body(game, lp, base, |bodies, key| {
-                        let mut orb = ExperienceOrb::new(orb_at, 5);
-                        orb.count = 2;
-                        bodies.orbs.insert(key, orb);
-                    });
-                    let _ = rx.try_iter().count();
-                    assert!(
-                        !game.guest_take_orb(
-                            lp,
-                            conn,
-                            guest_entity_id,
-                            at,
-                            guest_uuid,
-                            &guest_name,
-                            orb_key
-                        ),
-                        "guest_take_orb must return false when cooldown callback kills the orb"
-                    );
-                    assert!(guest_killed.load(Ordering::Relaxed));
-                    assert!(!lp.common.lv.bodies.orbs.contains(orb_key));
-                    let sent_take = rx.try_iter().any(|out| {
-                        let Out::Packet(body) = out else {
-                            return false;
-                        };
-                        Reader::new(&body).varint().ok() == Some(TAKE_ITEM_ENTITY)
-                    });
-                    assert!(
-                        !sent_take,
-                        "guest_take_orb must not send TakeItemEntity after cooldown callback kills the orb"
-                    );
-                });
-            });
-        });
+        let sent_take = take_killed_orb(guest_mods, &guest_orb_id, &guest_killed);
+        assert!(
+            !sent_take,
+            "guest_take_orb must not send TakeItemEntity after cooldown callback kills the orb"
+        );
 
         // 3. Audited #7509 row-resolving callers & transactional abort.
         with_prepared_resident_game(Box::new(|game| {
