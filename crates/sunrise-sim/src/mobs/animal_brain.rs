@@ -1607,12 +1607,7 @@ impl B {
                 transition(m, cx, sniffer::SNIFFING);
                 true
             }
-            B::DoNothing(t) => {
-                if !cx.begin(t) {
-                    return false;
-                }
-                true
-            }
+            B::DoNothing(t) => cx.begin(t),
             B::ArmadilloRollOut(_)
             | B::AxolotlAction { .. }
             | B::WalkToLookTarget { .. }
