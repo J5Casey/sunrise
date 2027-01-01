@@ -1542,7 +1542,8 @@ pub fn dismount_location(
         return horse_dismount_location(mount, rider, world);
     }
     // `HappyGhast` takes `Entity`'s rule back from `Animal`.
-    if sunrise_sim::mobs::species::is_animal(mount.species) && mount.species != Species::HappyGhast {
+    if sunrise_sim::mobs::species::is_animal(mount.species) && mount.species != Species::HappyGhast
+    {
         return animal_dismount_location(mount, rider, world);
     }
     // Entity.getDismountLocationForPassenger: on top of the vehicle's box.
