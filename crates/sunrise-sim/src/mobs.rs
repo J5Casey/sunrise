@@ -52,6 +52,7 @@ pub mod illager;
 pub mod illusioner;
 pub mod invulnerable;
 pub mod item_break;
+pub mod item_sensor;
 pub mod keyframes;
 pub mod landing;
 pub mod leash;
@@ -134,6 +135,8 @@ pub mod wither;
 
 #[cfg(test)]
 mod equine_graze_tests;
+#[cfg(test)]
+mod equine_step_tests;
 #[cfg(test)]
 mod invisible_follow_tests;
 #[cfg(test)]
@@ -3955,7 +3958,7 @@ impl Mob {
     }
     /// Stage construction-time `register_behaviors`: `NoBrain` for species with no
     /// brain, or the already-built brain for species whose brain is constructed inside
-    /// `ai::register` (warden, axolotl, tadpole). Lazy-brain species stage when their
+    /// `ai::register` (warden, axolotl, tadpole, camel, armadillo). Lazy-brain species stage when their
     /// brain is built.
     fn stage_initial_mod_behaviors(&mut self) {
         if !mod_api::__private::entity_part_hooked(
@@ -4578,6 +4581,9 @@ impl Mob {
         } else {
             incoming
         };
+        if camel::is_camel(self.species()) {
+            camel::stand_up_when_hurt(self, base, level);
+        }
         // Wolf.actuallyHurt wears armor using the outer argument, not the container's
         // live damage, and skips LivingEntity.actuallyHurt entirely.
         let absorbed = self.wolf_armor_absorbs(&source, tags);
@@ -4837,7 +4843,7 @@ impl Mob {
         }
         // Animal.actuallyHurt: damage taken ends love mode (`resetLove`);
         // Wolf.actuallyHurt does not call super.actuallyHurt when wolf armor absorbs.
-        if !absorbed && drops::is_animal(self.species()) {
+        if !absorbed && species::is_animal(self.species()) {
             self.extra.in_love = 0;
         }
         // A hit blocked whole is not a success: vanilla records the source and runs the
@@ -6564,10 +6570,7 @@ pub mod sensor_scan_tests {
             max_head_x_rot: 40.0,
             max_head_y_rot: 75.0,
             ambient_interval: 120,
-            flags: Flags {
-                animal: true,
-                ..Default::default()
-            },
+            flags: Flags::default(),
             brain: Brain::Passive,
             anim: Anim::Rabbit,
             sounds: [""; 3],

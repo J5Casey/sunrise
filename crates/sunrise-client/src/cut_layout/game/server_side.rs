@@ -807,9 +807,6 @@ pub(crate) mod shader_packs_server;
 #[path = "interface/scoreboard/mod.rs"]
 pub(crate) mod scoreboard;
 
-#[path = "interface/play_keys_server.rs"]
-pub(crate) mod play_keys_server;
-
 #[path = "interface/level_sounds.rs"]
 pub(crate) mod level_sounds;
 

@@ -267,28 +267,6 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// Drop every breath cloud the predicate rejects (the dragon's flame going).
-    #[allow(dead_code)]
-    pub(in crate::game::server_side) fn retain_breath_clouds(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        mut keep: impl FnMut(&sunrise_gameplay_common::game::dragon_common::Breath) -> bool,
-    ) {
-        let gone: Vec<(EntityKey, u32)> = lp
-            .common
-            .lv
-            .bodies
-            .clouds
-            .iter()
-            .filter(|(_, c)| !keep(c))
-            .filter_map(|(key, _)| Some((key, lp.common.lv.store.base(key)?.id.get())))
-            .collect();
-        for (key, id) in gone {
-            self.discard_cloud(lp, key, id);
-            self.forget_entity(lp, id);
-        }
-    }
-
     /// A breath cloud expiring inside a `retain_mut`: forget it and refuse it, in one call.
     pub(in crate::game::server_side) fn forget_expired_cloud(
         &mut self,

@@ -1,4 +1,4 @@
-//! Dropped items and experience orbs: their turns (`tick_item_body`, `tick_orb_body`, `tick_experience`), the stacks a destroyed container lets fall, and spawning and merging orbs.
+//! Dropped items and experience orbs: their turns (`tick_item_body`, `tick_orb_body`), the stacks a destroyed container lets fall, and spawning and merging orbs.
 use super::*;
 use crate::game::deflect::with_flag;
 use crate::game::server_side::lan_entities::advance_entity_id_counter;
@@ -1357,138 +1357,10 @@ impl crate::game::ServerGame<'_> {
         self.lan_add_joined(lp, key);
     }
 
-    /// The host player's orb pickup, `Player.aiStep`'s touch: the orbs' own turns run in the entity walk.
-    pub fn tick_experience(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
-        if lp.pl.xp_delay > 0 {
-            lp.pl.xp_delay -= 1;
-        }
-        let spectator = self.common.spectator(&lp.common);
-        let player = lp
-            .common
-            .pl
-            .player
-            .as_ref()
-            .filter(|p| !p.health.dead_or_dying() && !spectator);
-        // Player.aiStep: standing, the pickup area is the player's box
-        // inflated by (1, 0.5, 1); riding, the union with the vehicle's box
-        // inflated by (1, 0, 1).
-        let area = player.map(|p| {
-            let w = f64::from(p.dimensions.width) / 2.0;
-            let own = Aabb::new(
-                Vec3::new(p.position.x - w, p.position.y, p.position.z - w),
-                Vec3::new(
-                    p.position.x + w,
-                    p.position.y + f64::from(p.dimensions.height),
-                    p.position.z + w,
-                ),
-            );
-            match self.riding_box(lp) {
-                Some(vehicle) => own.union_bounds(vehicle).inflate(Vec3::new(1.0, 0.0, 1.0)),
-                None => own.inflate(Vec3::new(1.0, 0.5, 1.0)),
-            }
-        });
-        // ExperienceOrb.playerTouch takes nothing while takeXpDelay runs: one orb a tick.
-        let touched = area.filter(|_| lp.pl.xp_delay == 0).and_then(|area| {
-            let (min, max) = (area.min_position(), area.max_position());
-            orbs_in(lp, area).into_iter().find(|&key| {
-                lp.common.lv.store.base(key).is_some_and(|base| {
-                    let at = base.position();
-                    at.x + 0.25 > min.x
-                        && at.x - 0.25 < max.x
-                        && at.y + 0.5 > min.y
-                        && at.y < max.y
-                        && at.z + 0.25 > min.z
-                        && at.z - 0.25 < max.z
-                })
-            })
-        });
-        if let Some(key) = touched {
-            self.host_take_orb(lp, key);
-        }
-    }
-
-    /// `ExperienceOrb.playerTouch` for the host's player and orb `key`; false when a mod vetoed or removed it.
-    pub(in crate::game) fn host_take_orb(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        key: EntityKey,
-    ) -> bool {
-        let Some(orb_id) = lp.common.lv.store.base(key).map(|base| base.id.get()) else {
-            return false;
-        };
-        // On a server only (the guests' pass asks the same), and only when a mod hears it.
-        let server = self.common.is_logical_server()
-            || self.server.serving.is_some()
-            || self.common.options.dedicated.is_some();
-        if server
-            && mod_api::__private::listened(mod_api::HookId::PickupXp)
-            && let Some(epoch) = self.common.native_lifecycle.epoch()
-        {
-            let orb = mod_api::ExperienceOrbRef::new(mod_api::EntityRef::new(
-                epoch,
-                mod_api::EntityId::new(orb_id).expect("a live orb has a wire id"),
-                mod_api::Incarnation::ENTITY,
-            ));
-            let mut canceled = false;
-            let player = self.native_acting_id(lp);
-            let dimension = lp.common.lv.dim().id();
-            self.native_pickup_xp(lp, player, dimension, orb, &mut canceled);
-            if canceled {
-                return false;
-            }
-        }
-        // Callbacks can discard (mark) or kill (remove row), so check both slot and marks.
-        let live = |game: &Self, lp: &crate::game::server_side::ServerTurn| {
-            !game.server.held_out.contains(&orb_id)
-                && body_live(lp, key)
-                && game.resident_source_target_visible(
-                    lp,
-                    lp.common.lv.dim().key(),
-                    crate::game::commands::Target::Orb(orb_id),
-                )
-        };
-        if !live(self, lp) {
-            return false;
-        }
-        let Some(o) = lp.common.lv.bodies.orbs.get(key).cloned() else {
-            return false;
-        };
-        lp.pl.xp_delay = 2;
-        // ClientPacketListener.handleTakeItemEntity: every orb taken sounds at the orb, whether
-        // Mending took its points or not.
-        let mut r = random_source::create();
-        let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
-        let at = lp
-            .common
-            .lv
-            .store
-            .base(key)
-            .map_or([0.0; 3], |base| base.position().components());
-        self.server_play_sound("minecraft:entity.experience_orb.pickup", at, 0.1, pitch);
-        let value = o.value;
-        // ExperienceOrb.playerTouch repairs with the signed value, whatever it is.
-        let rest = self.mending(lp, value);
-        if rest > 0 {
-            self.give_experience_points(lp, rest);
-        }
-        if !live(self, lp) {
-            return false;
-        }
-        // A merged orb gives its value once per count and goes at zero.
-        match lp.common.lv.bodies.orbs.get_mut(key) {
-            Some(orb) if orb.count > 1 => orb.count -= 1,
-            Some(_) => {
-                self.remove_orb(lp, key);
-            }
-            None => {}
-        }
-        true
-    }
-
-    /// `ExperienceOrb.playerTouch` now, for the player in place (the host's own, or the guest
-    /// whose turn it is) and the resident orb `id`: what the pass does for the orb it takes,
-    /// whether or not the orb is in reach. False while `takeXpDelay` runs, for a player with no
-    /// body here, and when a mod vetoes the pickup through `pickup_xp`.
+    /// `ExperienceOrb.playerTouch` now, for the guest whose turn it is and the resident orb `id`:
+    /// what the pass does for the orb it takes, whether or not the orb is in reach. False while
+    /// `takeXpDelay` runs, outside a guest's turn, and when a mod vetoes the pickup through
+    /// `pickup_xp`.
     pub(in crate::game) fn native_touch_orb_now(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -1498,34 +1370,31 @@ impl crate::game::ServerGame<'_> {
         else {
             return false;
         };
-        // In a guest's turn, `xp_delay` is the guest's own `takeXpDelay`.
+        // `xp_delay` is the guest's own `takeXpDelay`.
         if lp.pl.xp_delay > 0 {
             return false;
         }
-        if let Some(conn) = self.server.players.actor_conn() {
-            let Some(host) = self.server.lan.as_ref() else {
-                return false;
-            };
-            let records = crate::game::server_side::players::ServerPlayersRef::new(
-                &self.server.players,
-                &lp.common.pl,
-                &lp.pl,
-            );
-            let Some(guest) = host.hub.guest_read(conn, &records) else {
-                return false;
-            };
-            let (collector, position, uuid, name) = (
-                guest.entity_id,
-                guest.position(),
-                guest.uuid,
-                guest.name.clone(),
-            );
-            return self.guest_take_orb(lp, conn, collector, position, uuid, &name, orb);
-        }
-        if lp.common.pl.player.is_none() {
+        let Some(conn) = self.server.players.actor_conn() else {
             return false;
-        }
-        self.host_take_orb(lp, orb)
+        };
+        let Some(host) = self.server.lan.as_ref() else {
+            return false;
+        };
+        let records = crate::game::server_side::players::ServerPlayersRef::new(
+            &self.server.players,
+            &lp.common.pl,
+            &lp.pl,
+        );
+        let Some(guest) = host.hub.guest_read(conn, &records) else {
+            return false;
+        };
+        let (collector, position, uuid, name) = (
+            guest.entity_id,
+            guest.position(),
+            guest.uuid,
+            guest.name.clone(),
+        );
+        self.guest_take_orb(lp, conn, collector, position, uuid, &name, orb)
     }
 
     /// `ServerLevel.addFreshEntity` of the item `id` that `push_item_entity`
@@ -2179,5 +2048,3 @@ use sunrise_gameplay_common::game::entity_common::EntityCommonGameExt1 as _;
 use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
-
-use sunrise_gameplay_common::game::native_hooks::ModGameExt1 as _;

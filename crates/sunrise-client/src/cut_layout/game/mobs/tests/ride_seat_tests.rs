@@ -113,7 +113,6 @@ fn a_rider_sits_at_the_vehicle_types_own_passenger_attachment() {
             for (kind, y, z) in SEATS {
                 mob_at(game, lp, kind, 1, at);
                 game.start_riding(lp, 1);
-                game.position_rider(lp);
                 let p = lp.common.pl.player.as_ref().expect("a player").position;
                 let (want_y, want_z) = (at[1] + y - 0.6, at[2] + z);
                 assert_eq!(

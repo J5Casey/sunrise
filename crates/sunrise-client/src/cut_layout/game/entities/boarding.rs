@@ -119,7 +119,6 @@ pub(crate) mod tests {
                 admit_mob(game, lp, rider, Mob::new(pig, 0.0), Vec3::ZERO);
                 assert!(game.try_mount_mob(lp, rider, vehicle));
                 game.start_riding(lp, vehicle);
-                game.position_rider(lp);
                 let at = lp.common.pl.player.as_ref().unwrap().position;
                 assert_eq!(
                     (at.x, at.z),
