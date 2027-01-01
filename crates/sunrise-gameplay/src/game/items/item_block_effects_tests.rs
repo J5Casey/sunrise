@@ -82,8 +82,6 @@ fn tick(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
     game.begin_level_entity_walk(lp);
     game.server.ticked_entities_through = u32::MAX;
     game.tick_entities_walk(lp, true).unwrap();
-    game.find_entity_portals(lp);
-    game.find_end_gateway_portals(lp);
 }
 
 fn no_physics(lp: &ServerTurn, item: EntityKey) -> bool {
@@ -187,13 +185,15 @@ fn an_item_without_physics_enters_no_end_gateway() {
     with_block(Dim::End, "end_gateway", |game, lp| {
         let item = summon(game, lp, "minecraft:coal", [STUCK, 200.5]);
         let id = id(lp, item);
-        never_triggers(game, lp, item, |g, _| g.end.gateways.contains_key(&id));
+        never_triggers(game, lp, item, |_, lp| {
+            lp.lv.portal_states.entities.contains_key(&id)
+        });
     });
     with_block(Dim::End, "end_gateway", |game, lp| {
         let item = summon(game, lp, "minecraft:coal", [FREE, 200.5]);
         tick(game, lp);
         let id = id(lp, item);
-        assert!(game.end.gateways.contains_key(&id));
+        assert!(lp.lv.portal_states.entities.contains_key(&id));
     });
 }
 

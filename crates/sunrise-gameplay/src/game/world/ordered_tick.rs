@@ -530,6 +530,7 @@ impl crate::game::ServerGame<'_> {
             Some(from) => result.and(self.tilt_dripleaves_under(lp, key, family, from, false)),
             None => result,
         };
+        self.meet_portals_in_turn(lp, key);
         let item_update_heard = family == Family::Item
             && mod_api::__private::has_part_hook(mod_api::HookId::OnEntityItemUpdate);
         self.server

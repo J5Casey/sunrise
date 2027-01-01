@@ -12,7 +12,7 @@ use sunrise_gameplay_common::game::native_entity_refs_common::store_family;
 use sunrise_gameplay_common::game::passengers_common::{
     player_box_top, seat_offset_for_vehicle, vehicle_box_width,
 };
-use sunrise_sim::mobs::{Species, drops::is_animal, riders};
+use sunrise_sim::mobs::{Species, riders, species::is_animal};
 use sunrise_sim::pose::Dimensions;
 use sunrise_sim::store::family::Family;
 use sunrise_sim::store::key::EntityKey;

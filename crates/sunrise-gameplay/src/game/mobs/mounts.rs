@@ -83,15 +83,6 @@ pub(in crate::game) fn jump_scale(power: u8) -> f32 {
     }
 }
 
-/// The jump bar power whose `jump_scale` is `scale`.
-fn jump_power(scale: f32) -> u8 {
-    if scale >= 1.0 {
-        100
-    } else {
-        ((scale - 0.4) / 0.4 * 90.0).round().clamp(1.0, 89.0) as u8
-    }
-}
-
 impl ServerGame<'_> {
     /// Runs `f` over this level's riding graph with `ServerFacts` bound to its live store, actors and control facts.
     pub(in crate::game) fn with_ride_facts<R>(
@@ -885,27 +876,6 @@ impl ServerGame<'_> {
                 return true;
             }
         }
-        let controls = self.with_ride_facts(lp, |facts, graph| {
-            facts.controlling_occupant(graph, direct) == Some(me)
-        });
-        if controls && self.server.players.actor_conn().is_none() {
-            // LocalPlayer.aiStep: the riding jump charges while space is held, and the mount spends it on its own turn.
-            let saddled_jumpable = lp.common.lv.bodies.mobs.get(key).is_some_and(|m| {
-                m.extra.saddled()
-                    && sunrise_gameplay_common::game::mounts_common::jumps(m.species())
-            });
-            let jump = sunrise_gameplay_common::game::mounts_common::charge_mount_jump_state(
-                &mut lp.common.pl.mount,
-                saddled_jumpable,
-                keys,
-            );
-            if jump > 0.0
-                && let Some(rider) = self.acting_player_actor(lp)
-                && let Some(vehicle) = self.level_actor(lp, id)
-            {
-                self.latch_riding_jump_actor(lp, rider, vehicle, jump_power(jump));
-            }
-        }
         if lp.common.lv.store.riding().passengers_of(direct).first() == Some(&me) {
             self.refresh_mob_rider(lp, key, keys);
         }
@@ -1566,7 +1536,7 @@ pub fn dismount_location(
     if equine::is_equine(mount.species) {
         return horse_dismount_location(mount, rider, world);
     }
-    if sunrise_sim::mobs::drops::is_animal(mount.species) {
+    if sunrise_sim::mobs::species::is_animal(mount.species) {
         return animal_dismount_location(mount, rider, world);
     }
     // Entity.getDismountLocationForPassenger: on top of the vehicle's box.
@@ -2045,9 +2015,6 @@ pub mod tests {
         assert_eq!(jump_scale(90), 1.0);
         assert_eq!(jump_scale(100), 1.0);
         assert!((jump_scale(1) - 0.404_444_45).abs() < 1.0e-6);
-        for power in [1, 30, 55, 75, 89, 100] {
-            assert_eq!(jump_power(jump_scale(power)), power, "{power}");
-        }
     }
 
     #[cfg(test)]

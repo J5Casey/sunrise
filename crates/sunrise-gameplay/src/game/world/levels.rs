@@ -5257,7 +5257,6 @@ impl crate::game::ServerGame<'_> {
         // Only a server ticks its own world from here: its players are guests, swapped in for
         // their turns (`as_player`), and the window's player is a client of it.
         self.common.ticks += 1;
-        span("mods_inventory_ticks", || self.native_inventory_ticks(lp));
         if running {
             self.tick_level_environment(lp, lp.common.lv.dim());
             self.common.level_data.game_time += 1;

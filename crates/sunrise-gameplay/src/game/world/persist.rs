@@ -2125,55 +2125,6 @@ impl crate::game::ServerGame<'_> {
         };
         entity_io::settle_vehicle_owner(self, lp, root);
     }
-    /// `ServerPlayer.loadAndSpawnParentVehicle`: the ride the player's file
-    /// names, once the vehicle is in the world.
-    pub(in crate::game::server_side) fn restore_root_vehicle(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-    ) {
-        if self.server.serving.is_some()
-            || self.common.options.dedicated.is_some()
-            || self.server_acting_vehicle_id(lp).is_some()
-            || lp.common.pl.player.is_none()
-        {
-            return;
-        }
-        let Some(uuid) = self.server.pending_vehicle else {
-            return;
-        };
-        let raw = lp.pl.data.persistent.clone();
-        let player = self.common.level.ensure_player_uuid();
-        let gone = self.saved_vehicle_stale(player, raw.as_ref())
-            || self.saved_vehicle_refused(lp, uuid, raw.as_ref());
-        let restored = if gone {
-            None
-        } else {
-            self.restore_saved_vehicle(lp, uuid, raw.as_ref())
-        };
-        if gone || restored.is_some() {
-            if let Some(Tag::Compound(p)) = &mut lp.pl.data.persistent {
-                p.remove(&"RootVehicle".into());
-            }
-            self.server.pending_vehicle = None;
-        }
-        if gone {
-            return;
-        }
-        // `PlayerList.placeNewPlayer` boards the saved vehicle through `startRiding`, so `addPassenger` places it.
-        if let Some(id) = restored
-            && let Some(rider) = self.acting_player_actor(lp)
-            && let Some(vehicle) = mod_api::EntityId::new(id)
-        {
-            let _ = self.start_riding_actor(
-                lp,
-                rider,
-                super::actors::ActorRef::Entity(vehicle),
-                true,
-                super::ride_transitions::RideCause::Load,
-            );
-        }
-        self.settle_saved_vehicle_owner(lp, raw.as_ref());
-    }
     /// A mob's entity tag with the mobs riding it under `Passengers`.
     pub fn mob_tree_nbt(
         &mut self,
@@ -3468,7 +3419,7 @@ use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCo
 #[cfg(test)]
 mod saved_vehicle_peaceful_tests {
     use super::*;
-    use crate::game::native_entity_refs::tests::{bind_local_player, with_game};
+    use crate::game::native_guest_turn_tests::{give_admitted_guest_body, with_guests};
     use sunrise_sim::motion::PlayerMotion;
 
     const RIDE: [i32; 4] = [26, 3, 0, 1];
@@ -3476,15 +3427,21 @@ mod saved_vehicle_peaceful_tests {
     /// Who is left of the saved tree, by UUID number, each with the number of what it rides.
     type Left = Vec<(i32, Option<i32>)>;
 
-    /// Restores the player's saved `root`, whose tree holds [`RIDE`], at `difficulty`: whether the
-    /// player rides it, and who is left in the level.
+    /// Restores the guest's saved `root`, whose tree holds [`RIDE`], at `difficulty`: whether the
+    /// guest rides it, and who is left in the level.
     fn restore(difficulty: u8, root: &str) -> (bool, Left) {
         let mut result = None;
-        with_game(|game| {
+        with_guests(|game| {
             game.with_turn(|game, lp| {
                 let body = PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5));
-                game.hold_console_body(lp, Box::new(body));
-                bind_local_player(game, lp, 99, 99);
+                give_admitted_guest_body(game, lp, 12, body, false);
+                let dimension = lp.common.lv.dim().id().to_owned();
+                let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                hub.update_guest(12, |g| {
+                    g.dimension = dimension;
+                    g.sent_chunks.insert((0, 0));
+                })
+                .unwrap();
                 lp.common
                     .lv
                     .world
@@ -3492,17 +3449,21 @@ mod saved_vehicle_peaceful_tests {
                     .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
                 game.set_difficulty_forced(lp, difficulty);
                 let (entity, _) = sunrise_core::nbt::parse_snbt(root).unwrap();
-                lp.pl.data.persistent = Some(Tag::compound([(
+                let host = game.server.lan.as_ref().unwrap();
+                let key = game.server.players.locate(host, 12).unwrap();
+                let record = game.server.players.get_mut(key).unwrap();
+                record.server.data.persistent = Some(Tag::compound([(
                     "RootVehicle",
                     Tag::compound([("Attach", Tag::IntArray(RIDE.to_vec())), ("Entity", entity)]),
                 )]));
-                game.server.pending_vehicle = Some(RIDE);
-                game.restore_root_vehicle(lp);
+                record.body_parts().carry.saved_vehicle = Some(RIDE);
+                game.restore_guest_vehicles(lp);
                 // Ridden or lost, the file's ride is settled by the one attempt.
-                assert_eq!(game.server.pending_vehicle, None, "{root}");
-                let saved = lp.pl.data.persistent.as_ref().unwrap();
+                let record = game.server.players.get_mut(key).unwrap();
+                assert_eq!(record.body_parts().carry.saved_vehicle, None, "{root}");
+                let saved = record.server.data.persistent.as_ref().unwrap();
                 assert!(saved.get("RootVehicle").is_none(), "{root}");
-                let ridden = game.server_acting_vehicle_id(lp);
+                let ridden = game.server_player_vehicle_id(lp, key);
                 assert_eq!(ridden, game.vehicle_by_uuid(lp, RIDE), "{root}");
                 let store = &lp.common.lv.store;
                 let left = (1..=5)
