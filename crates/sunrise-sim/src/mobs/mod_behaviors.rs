@@ -185,7 +185,8 @@ fn memory_present(m: &Mob, memory: mod_api::BrainMemory) -> Option<bool> {
             };
             Some(present)
         }
-        Species::Sniffer
+        Species::Armadillo
+        | Species::Sniffer
         | Species::CopperGolem
         | Species::Tadpole
         | Species::HappyGhast
@@ -258,7 +259,8 @@ pub fn walk_target(m: &Mob, w: &MobWorld<'_>) -> Option<mod_api::BrainWalkTarget
                 walk.close,
             ))
         }
-        Species::Sniffer
+        Species::Armadillo
+        | Species::Sniffer
         | Species::CopperGolem
         | Species::Tadpole
         | Species::HappyGhast
@@ -283,7 +285,8 @@ pub fn look_target(m: &Mob, w: &MobWorld<'_>) -> Option<[f64; 3]> {
             .look_target
             .value()?
             .position(w),
-        Species::Sniffer
+        Species::Armadillo
+        | Species::Sniffer
         | Species::CopperGolem
         | Species::Tadpole
         | Species::HappyGhast
@@ -312,7 +315,8 @@ pub fn set_walk_target(m: &mut Mob, at: [i32; 3], speed: f64, close: i32) {
                 super::villager_brain::WalkTarget::block(at, speed as f32, close),
             );
         }
-        Species::Sniffer
+        Species::Armadillo
+        | Species::Sniffer
         | Species::CopperGolem
         | Species::Tadpole
         | Species::HappyGhast
@@ -357,6 +361,7 @@ pub fn has_brain(s: Species) -> bool {
     matches!(
         s,
         Species::Villager
+            | Species::Armadillo
             | Species::Sniffer
             | Species::CopperGolem
             | Species::Tadpole

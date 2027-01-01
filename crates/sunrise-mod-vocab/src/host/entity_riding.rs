@@ -87,17 +87,15 @@ pub trait EntityRidingBackend {
         other: EntityRef,
     ) -> Option<bool>;
     /// Side: server.
-    /// Where getting off this vehicle puts `passenger` as it stands now, riding it or not. This
-    /// is the game's own placement, from the code `stop_riding` runs, so it can differ from
-    /// `Entity.getDismountLocationForPassenger`. A player leaves a boat ahead of them or on top
-    /// of it, a cart beside or on top of it, a strider by vanilla's search, a happy ghast on
-    /// top, and any other mob beside or on top of it. A mob leaves a boat as a player does, a
-    /// cart by vanilla's search, a horse, camel or llama at its side or feet, and any other mob
-    /// on top: vanilla's searches for `Animal` and the strider do not reach mobs, and those
-    /// for horses, `Animal` and the cart don't reach players. Nothing rides anything else, so
-    /// there it is the top of the box. Reads only: no `mob_ride` or dismount veto is asked and
-    /// the passenger's pose stays. `None` for a stale handle, a passenger other than a player
-    /// or a mob, a player with no motion state, or a vehicle whose box Sunrise does not keep.
+    /// Where getting off this vehicle puts `passenger` as it stands now, riding it or not
+    /// (`Entity.getDismountLocationForPassenger`), by the search `stop_riding` runs. A player, a
+    /// mob, an armor stand and the ender dragon are answered alike: a boat lets them off ahead of
+    /// them, a minecart beside its motion direction, a horse, camel or llama at its side, a
+    /// strider by its own search, any other `Animal` around it, and every other vehicle on top of
+    /// its box. With no room found, that is on top too, or at a horse's own feet. Reads only: no
+    /// `mob_ride` or dismount veto is asked and the passenger's pose stays. `None` for a stale
+    /// handle, a passenger that is not living, a player with no motion state, or a vehicle whose
+    /// box Sunrise does not keep.
     fn entity_dismount_location(
         &self,
         vehicle: EntityRef,
@@ -118,9 +116,9 @@ pub trait EntityRidingBackendMut {
     /// with the level, such as a general type with `NoSave`, even when forced. A successful mob
     /// mount drops its lead as an item without a sound and emits `entity_unleash`; a refused mount
     /// leaves the lead alone. Unforced, a mob or boat takes its type's count and any other vehicle
-    /// one passenger; `force` skips that count, as `/ride` does.
-    /// Player boarding cooldown and the strider's
-    /// eye-in-lava admission check are not represented by the game.
+    /// one passenger; `force` skips that count, as `/ride` does. Unforced, any rider but a player
+    /// waits out the 60 ticks after its last ride (`boardingCooldown`). The strider's eye-in-lava
+    /// admission check is not represented by the game.
     /// A player vehicle is refused as `StartRidingRefusal::PlayerVehicle`, forced or not:
     /// vanilla's `Entity.startRiding` refuses a vehicle whose entity type is not saved with the
     /// level before it reads `force`, and the player type is one, as a player's save keeps no

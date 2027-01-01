@@ -162,7 +162,7 @@ impl crate::game::ServerGame<'_> {
                     );
                 }
             }
-            self.discard_resident_dragon(lp, key);
+            self.remove_resident_dragon(lp, key, RemovalReason::UnloadedToChunk);
         }
         self.evict_unloaded(lp, Family::Cart, carts, Forget::Entity, &mut removed);
         self.evict_unloaded(lp, Family::Fangs, fangs, Forget::Entity, &mut removed);

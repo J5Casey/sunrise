@@ -33,7 +33,7 @@ pub enum StartRidingRefusal {
     /// (`Entity.startRiding`'s `hasPassenger`/`isPassengerOfSameVehicle` walk).
     Cycle,
     /// Unforced, the rider may not ride now (`Entity.canRide`): a sneaking
-    /// player, a mob or general entity in its boarding cooldown, or a warden or wither.
+    /// player, any other rider in its boarding cooldown, or a warden, wither or ender dragon.
     /// `force` mounts it anyway.
     CannotRide,
     /// Unforced, the vehicle has no room (`Entity.canAddPassenger`): a mob or

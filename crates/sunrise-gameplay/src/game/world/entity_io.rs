@@ -659,8 +659,7 @@ pub(in crate::game) fn settle_vehicle_owner(
     );
 }
 
-/// Entity.saveWithoutId takes horizontal coordinates from the immediate vehicle.
-/// Keep the live seat and the rider's own saved height intact.
+/// `Entity.saveWithoutId`: a passenger saves its vehicle's x and z beside its own height.
 pub(in crate::game) fn save_rider_position(
     game: &ServerGame<'_>,
     lp: &ServerTurn,
@@ -1576,7 +1575,7 @@ mod family_slot_tests {
                     ("facing", Tag::Byte(2)),
                     ("variant", Tag::String("minecraft:kebab".into())),
                 ]);
-                game.load_painting(lp, painting, None, (0, 0));
+                game.load_painting(lp, painting, None);
                 let key = last_key(&lp.common.lv.bodies.paintings);
                 let (direction, variant) = slots(game, lp, key, |s| {
                     let direction = s

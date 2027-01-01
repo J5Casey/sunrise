@@ -116,8 +116,9 @@ pub(in crate::game::server_side) trait ServerEntity: Entity {
         _base: &EntityBase,
         _lp: &crate::game::server_side::ServerTurn,
         _game: &crate::game::ServerGame<'_>,
+        passenger: bool,
     ) -> bool {
-        true
+        !passenger
     }
     /// Whether movement applies portal block effects before Entity's base tick.
     fn portal_after_move(&self) -> bool {
@@ -947,23 +948,11 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
             // PowderSnowBlock.entityInside: the `mob_griefing` rule (a projectile
             // is no player) and the projectile's `mayInteract`.
             Action::PowderSnowMelt([x, y, z]) => {
-                if self.shot.burning()
-                    && self.game.can_entity_grief(&*self.lp, None)
-                    && self.game.projectile_may_interact(
-                        &*self.lp,
-                        self.shot,
-                        BlockPos::new(x, y, z),
-                    )
-                    && let Some(level) = self.game.level(&*self.lp, self.lp.common.lv.dim().id())
-                {
-                    self.game.level_destroy_block(
+                if self.shot.burning() {
+                    self.game.projectile_melts_powder_snow(
                         &mut *self.lp,
-                        level,
-                        [x, y, z],
-                        false,
-                        None,
-                        None,
-                        false,
+                        (self.shot.owner, self.shot.guest),
+                        BlockPos::new(x, y, z),
                     );
                 }
             }
@@ -1200,11 +1189,16 @@ impl sunrise_sim::block_contact::StepCollector for AwaitingBlocks {
     fn advance_step(&mut self, _step: i32) {}
 }
 
+/// Which blocks an [`AwaitingInside`] walk collects.
+type SoughtBlocks =
+    fn(&sunrise_world::level::Behaviours, sunrise_world::registry::BlockStateId) -> bool;
+
 /// The view of the shared inside walk that only collects [`AwaitingBlocks`].
 struct AwaitingInside<'a, 'g, B> {
     game: &'a crate::game::ServerGame<'g>,
     lp: &'a crate::game::server_side::ServerTurn,
     bounds_at: B,
+    sought: SoughtBlocks,
 }
 
 impl<B: Fn(Vec3) -> Aabb> sunrise_sim::block_contact::InsideWalk for AwaitingInside<'_, '_, B> {
@@ -1223,7 +1217,7 @@ impl<B: Fn(Vec3) -> Aabb> sunrise_sim::block_contact::InsideWalk for AwaitingIns
     }
     /// Every other block is passed over like air: it neither answers nor changes the step count.
     fn is_air(&self, state: sunrise_world::registry::BlockStateId) -> bool {
-        !self.game.common.res.behaviours().awaits_entities(state)
+        !(self.sought)(self.game.common.res.behaviours(), state)
     }
     /// `TripWireBlock` gives its outline; plates, buttons and detector rails keep the whole block.
     fn inside_shape(
@@ -1388,6 +1382,26 @@ impl crate::game::ServerGame<'_> {
         moves: &[sunrise_sim::entities::Movement],
         bounds_at: impl Fn(Vec3) -> Aabb,
     ) -> Vec<BlockPos> {
+        self.sought_blocks_along(lp, moves, bounds_at, |b, state| b.awaits_entities(state))
+    }
+
+    /// The flat big dripleaves that `moves` pass through, in the walk's order.
+    pub(in crate::game) fn flat_dripleaves_along(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        moves: &[sunrise_sim::entities::Movement],
+        bounds_at: impl Fn(Vec3) -> Aabb,
+    ) -> Vec<BlockPos> {
+        self.sought_blocks_along(lp, moves, bounds_at, |b, state| b.is_flat_dripleaf(state))
+    }
+
+    fn sought_blocks_along(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        moves: &[sunrise_sim::entities::Movement],
+        bounds_at: impl Fn(Vec3) -> Aabb,
+        sought: SoughtBlocks,
+    ) -> Vec<BlockPos> {
         let behaviours = self.common.res.behaviours();
         let world = &lp.common.lv.world;
         // Most moves meet none of these blocks, so the walk runs only when one is in reach.
@@ -1403,7 +1417,7 @@ impl crate::game::ServerGame<'_> {
             cells(a0.x.min(b0.x), a1.x.max(b1.x)).any(|x| {
                 cells(a0.z.min(b0.z), a1.z.max(b1.z)).any(|z| {
                     cells(a0.y.min(b0.y), a1.y.max(b1.y))
-                        .any(|y| behaviours.awaits_entities(world.block(x, y, z)))
+                        .any(|y| sought(behaviours, world.block(x, y, z)))
                 })
             })
         });
@@ -1421,6 +1435,7 @@ impl crate::game::ServerGame<'_> {
                 game: self,
                 lp,
                 bounds_at,
+                sought,
             };
             let _ = sunrise_sim::block_contact::sweep_movements(
                 &mut walk,
@@ -2313,6 +2328,38 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
+    /// A burning projectile put out inside `pos`, met as `state`: a filled
+    /// cauldron loses a level, powder snow melts.
+    pub(in crate::game) fn projectile_doused_at(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        owner: (Option<sunrise_sim::mobs::Who>, Option<u32>),
+        pos: BlockPos,
+        state: sunrise_world::registry::BlockStateId,
+    ) {
+        if &*self.common.res.facts().get(state).name == "minecraft:powder_snow" {
+            self.projectile_melts_powder_snow(lp, owner, pos);
+        } else if self.projectile_owner_may_interact(lp, owner, pos) {
+            self.cauldron_extinguish_at(lp, pos, state);
+        }
+    }
+
+    /// Powder snow a burning projectile goes out in melts under `mob_griefing`
+    /// (a projectile is no player) and the projectile's `mayInteract`.
+    fn projectile_melts_powder_snow(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        owner: (Option<sunrise_sim::mobs::Who>, Option<u32>),
+        pos: BlockPos,
+    ) {
+        if self.can_entity_grief(lp, None)
+            && self.projectile_owner_may_interact(lp, owner, pos)
+            && let Some(level) = self.level(lp, lp.common.lv.dim().id())
+        {
+            self.level_destroy_block(lp, level, [pos.x, pos.y, pos.z], false, None, None, false);
+        }
+    }
+
     /// `Projectile.mayInteract` as NeoForge has it: a player owner's
     /// `ServerPlayer.mayInteract` (inside the world border, not under spawn
     /// protection), yes with no owner (or one that is gone), else
@@ -2323,9 +2370,18 @@ impl crate::game::ServerGame<'_> {
         shot: &Projectile,
         pos: BlockPos,
     ) -> bool {
-        let guest = match self.resolved_projectile_owner(lp, shot.owner, shot.guest) {
+        self.projectile_owner_may_interact(lp, (shot.owner, shot.guest), pos)
+    }
+
+    fn projectile_owner_may_interact(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        (owner, shot_guest): (Option<sunrise_sim::mobs::Who>, Option<u32>),
+        pos: BlockPos,
+    ) -> bool {
+        let guest = match self.resolved_projectile_owner(lp, owner, shot_guest) {
             None => return true,
-            Some(sunrise_sim::mobs::Who::Player) => shot.guest,
+            Some(sunrise_sim::mobs::Who::Player) => shot_guest,
             Some(sunrise_sim::mobs::Who::Mob(id)) => match self.lan_guest_conn_by_id(id) {
                 Some(conn) => Some(conn),
                 None => return self.can_entity_grief(lp, Some(id)),
@@ -2991,15 +3047,6 @@ impl crate::game::ServerGame<'_> {
         )
         .is_some()
     }
-    /// Whether `load_listed` loads `kind` as a vehicle that takes its mob
-    /// riders (`take_mob_passengers`): a mob, boat, minecart or primed TNT.
-    pub(in crate::game::server_side) fn listed_kind_takes_riders(&self, kind: &str) -> bool {
-        self.loads_as_mob(kind)
-            || self.loads_as_boat(kind)
-            || loads_as_cart(kind)
-            || loads_as_tnt(kind)
-    }
-
     /// Loads a saved entity as the first kind that claims its type id: `Err` hands the compound back when none does.
     pub fn load_listed(
         &mut self,
@@ -3031,14 +3078,16 @@ impl crate::game::ServerGame<'_> {
             <ThrownTrident as ServerEntity>::load_nbt,
             <sunrise_gameplay_common::game::general::GeneralRow as ServerEntity>::load_nbt,
         ];
-        let mut tag = tag;
-        for load in LOADERS {
-            match load(lp, self, kind, uuid, player_uuid, tag) {
-                Ok(()) => return Ok(()),
-                Err(back) => tag = back,
+        self.load_entity_recursive(lp, kind, tag, |game, lp, mut tag| {
+            for load in LOADERS {
+                match load(lp, game, kind, uuid, player_uuid, tag) {
+                    Ok(()) => return Ok(()),
+                    Err(back) => tag = back,
+                }
             }
-        }
-        Err(tag)
+            Err(tag)
+        })
+        .map(drop)
     }
 
     /// The ids of every live entity in the level and of their dragon parts.
@@ -3095,6 +3144,7 @@ impl ServerEntity for sunrise_sim::mobs::MobEntityMut<'_> {
         base: &EntityBase,
         lp: &crate::game::server_side::ServerTurn,
         game: &crate::game::ServerGame<'_>,
+        _passenger: bool,
     ) -> bool {
         game.mob_portal_eligible(
             lp,
@@ -3207,14 +3257,6 @@ impl ServerEntity for Boat {
             super::boats_common::HEIGHT as f32,
         ))
     }
-    fn can_use_portal(
-        &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
-        game: &crate::game::ServerGame<'_>,
-    ) -> bool {
-        game.vehicle_can_use_portal(lp, base.id.get())
-    }
 }
 
 impl ServerEntity for Minecart {
@@ -3249,14 +3291,6 @@ impl ServerEntity for Minecart {
             super::minecarts::WIDTH as f32,
             super::minecarts::HEIGHT as f32,
         ))
-    }
-    fn can_use_portal(
-        &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
-        game: &crate::game::ServerGame<'_>,
-    ) -> bool {
-        game.vehicle_can_use_portal(lp, base.id.get())
     }
 }
 
@@ -3331,14 +3365,6 @@ impl ServerEntity for PrimedTnt {
     /// `PrimedTnt` is 0.98 across.
     fn portal_size(&self) -> Option<(f32, f32)> {
         Some((0.98, 0.98))
-    }
-    fn can_use_portal(
-        &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
-        game: &crate::game::ServerGame<'_>,
-    ) -> bool {
-        game.tnt_can_use_portal(lp, base.id.get())
     }
 }
 
@@ -3428,6 +3454,18 @@ impl ServerEntity for Projectile {
     fn portal_size(&self) -> Option<(f32, f32)> {
         (super::nether_portal::is_arrow(self) || super::nether_portal::is_portal_projectile(self))
             .then(|| super::nether_portal::projectile_box(self))
+    }
+    /// `ThrowableProjectile.canUsePortal` is always true, a passenger's too.
+    fn can_use_portal(
+        &self,
+        _base: &EntityBase,
+        _lp: &crate::game::server_side::ServerTurn,
+        _game: &crate::game::ServerGame<'_>,
+        passenger: bool,
+    ) -> bool {
+        !passenger
+            || self.is_throwable_projectile()
+            || self.kind == sunrise_sim::projectiles::ProjectileKind::ExperienceBottle
     }
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)

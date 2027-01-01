@@ -96,21 +96,27 @@ pub fn mod_items_path(block: &str) -> &'static [String] {
         .map_or(&[], |container| container.items_path.as_slice())
 }
 
+/// The `Items` row a stack in `slot` of a mod's container saves as; None for a slot no row names.
+pub(super) fn mod_item_row(
+    slot: usize,
+    stack: &crate::items::ItemStack,
+    items: &crate::items::Items,
+) -> Option<Tag> {
+    let slot = crate::block_entity_nbt::item_slot_tag(slot)?;
+    let mut row = sunrise_items::item_nbt::item_to_nbt(stack, items);
+    if let Tag::Compound(fields) = &mut row {
+        fields.insert("Slot".into(), slot);
+    }
+    Some(row)
+}
+
 /// Merge modeled stacks with saved rows the engine did not take ownership of.
 pub fn mod_items(m: &ModBlockEntity, items: &crate::items::Items) -> Option<Tag> {
     let mut entries: Vec<Tag> = m
         .items
         .iter()
         .enumerate()
-        .filter_map(|(i, stack)| {
-            let stack = stack.as_ref()?;
-            let slot = crate::block_entity_nbt::item_slot_tag(i)?;
-            let mut tag = sunrise_items::item_nbt::item_to_nbt(stack, items);
-            if let Tag::Compound(fields) = &mut tag {
-                fields.insert("Slot".into(), slot);
-            }
-            Some(tag)
-        })
+        .filter_map(|(i, stack)| mod_item_row(i, stack.as_ref()?, items))
         .collect();
     match m.nbt.get_str("Items") {
         Some(Tag::List(raw)) => {
