@@ -274,7 +274,8 @@ impl crate::game::ServerGame<'_> {
                         .unwrap_or_else(|| super::mounts::on_top(mount, mount_base)),
                 )
             } else {
-                self.cart_dismount_mob(lp, vehicle_id, rider.mob)
+                let rider = Rider::mob(rider.mob, rider_yaw);
+                self.cart_dismount(lp, vehicle_id, &rider).map(|d| d.0)
             }
         } else if let Some((mount, mount_base)) = vehicle {
             match self.native_entity_target(lp, passenger)? {
@@ -420,9 +421,7 @@ impl crate::game::ServerGame<'_> {
         let id = vehicle.id().get();
         let at = match self.native_entity_target(lp, passenger.entity())? {
             Target::Mob(rider) => self.mob_dismount_point(lp, id, rider),
-            Target::Stand(rider) | Target::Dragon(rider) => {
-                self.body_dismount_point(lp, id, rider)
-            }
+            Target::Stand(rider) | Target::Dragon(rider) => self.body_dismount_point(lp, id, rider),
             Target::Player => {
                 self.player_dismount_point(lp, id, lp.common.pl.yaw, lp.common.pl.player.as_ref()?)
             }
@@ -850,7 +849,7 @@ impl crate::game::ServerGame<'_> {
         if let Some((_, mount, base)) = self.mob_and_base(lp, vehicle) {
             return Some(self.mount_dismount(lp, (mount, base), &rider));
         }
-        self.cart_dismount_body(lp, vehicle, rider.standing_size())
+        Some(self.cart_dismount(lp, vehicle, &rider)?.0)
     }
 
     /// `LivingEntity.dismountVehicle` for a rider that is no player, off `vehicle` now: one that is not living stays where it sat.
@@ -869,9 +868,9 @@ impl crate::game::ServerGame<'_> {
         };
         let (id, position) = (base.id.get(), base.position());
         let mob = lp.common.lv.bodies.mobs.get(key);
-        let Some([width, height]) = mob
-            .map(|m| [m.width(), m.height()])
-            .or_else(|| Some(self.body_rider(lp, id)?.standing_size()))
+        let Some(body) = mob
+            .map(|m| Rider::mob(m, base.yaw))
+            .or_else(|| self.body_rider(lp, id))
         else {
             return;
         };
@@ -883,6 +882,7 @@ impl crate::game::ServerGame<'_> {
             RideExit::Vehicle | RideExit::Cart(_) => self.portal_vehicle_y(lp, vehicle),
         };
         let at = if let Some(y) = free_y {
+            let [width, height] = body.standing_size();
             Some(self.common.removed_vehicle_dismount_point(
                 &lp.common,
                 position,
@@ -894,7 +894,7 @@ impl crate::game::ServerGame<'_> {
             vehicle
                 .entity_key()
                 .and_then(|key| lp.common.lv.store.base(key))
-                .map(|base| self.cart_dismount_from(lp, (cart, base), [width, height]))
+                .map(|base| self.cart_dismount_from(lp, (cart, base), &body).0)
         } else {
             vehicle_id
                 .and_then(|vehicle| {
@@ -912,21 +912,8 @@ impl crate::game::ServerGame<'_> {
         let Some(at) = at else {
             return;
         };
-        if !is_mob {
-            if let Some(rider) = self.riding_entity_ref(lp, rider) {
-                let _ = self.entity_set_pos(lp, rider, at.components());
-            }
-            return;
-        }
-        let (Some(mut base), Some(m)) = (
-            lp.common.lv.store.base(key).copied(),
-            lp.common.lv.bodies.mobs.get_mut(key),
-        ) else {
-            return;
-        };
-        sunrise_sim::mobs::living::teleports::snap_to(m, &mut base, at);
-        self.commit_base(lp, key, &base);
-        self.snap_mob_passengers(lp, id);
+        self.snap_entity(lp, key, at);
+        self.teleport_passengers(lp, rider);
     }
 
     /// The height of `vehicle` when its block is in `#minecraft:portals`, where `dismountVehicle` treats it as removed.

@@ -8,12 +8,13 @@ use crate::game::server_side::server_facts::ServerFacts;
 use crate::game::server_side::trading::mob_body;
 use mod_api::EntityId;
 use sunrise_core::{
-    geometry::{Aabb, Vec3, VoxelShape},
+    geometry::{Aabb, Axis, Vec3, VoxelShape},
     random::RandomSource,
 };
 use sunrise_gameplay_common::game::{
     boats_common::WIDTH as BOAT_WIDTH, item_abilities::ability, mounts_common::steering_item,
 };
+use sunrise_gameplay_common::minecart_seat::dismount_offsets;
 use sunrise_sim::lan::{PlayerBodies, PlayerRecords};
 use sunrise_sim::store::{
     base::EntityBase, key::EntityKey, occupant::ServerOccupant, riding::RidingGraph,
@@ -1209,7 +1210,7 @@ impl ServerGame<'_> {
                 }
                 if let Some(at) = at {
                     self.place_riders(lp, &[(ServerOccupant::Entity(key), at)]);
-                    self.snap_mob_passengers(lp, mob);
+                    self.teleport_passengers(lp, ServerOccupant::Entity(key));
                 }
             }
             _ => {}
@@ -1508,6 +1509,10 @@ pub trait DismountWorld {
     fn lava(&self, p: [i32; 3]) -> bool;
     /// `BlockGetter.getBlockFloorHeight(pos)`.
     fn floor_height(&self, p: [i32; 3]) -> f64;
+    /// The same of `DismountHelper.nonClimbableShape`: a ladder or an open trapdoor is no floor.
+    fn non_climbable_floor_height(&self, p: [i32; 3]) -> f64;
+    /// The bottom of the block's collision shape, none for an empty one.
+    fn ceiling(&self, p: [i32; 3]) -> Option<f64>;
     /// `DismountHelper.canDismountTo(level, passenger, box)`.
     fn can_dismount_to(&self, bounds: Aabb) -> bool;
 }
@@ -1537,6 +1542,15 @@ impl DismountWorld for GameDismountWorld<'_, '_> {
         sunrise_core::geometry::block_floor_height(&shape, || {
             below.get_or_init(|| self.0.block_collision_shape(self.1, [p[0], p[1] - 1, p[2]]))
         })
+    }
+    fn non_climbable_floor_height(&self, p: [i32; 3]) -> f64 {
+        let level = self.0.stand_up_level(self.1);
+        let below = level.non_climbable_shape([p[0], p[1] - 1, p[2]]);
+        sunrise_core::geometry::block_floor_height(&level.non_climbable_shape(p), || &below)
+    }
+    fn ceiling(&self, p: [i32; 3]) -> Option<f64> {
+        let shape = self.0.block_collision_shape(self.1, p);
+        (!shape.is_empty()).then(|| shape.min(Axis::Y))
     }
     fn can_dismount_to(&self, bounds: Aabb) -> bool {
         self.0.can_dismount_to(self.1, bounds)
@@ -1598,6 +1612,60 @@ pub fn boat_dismount_location(
     }
     // `super.getDismountLocationForPassenger`.
     (Vec3::new(position.x, top, position.z), None)
+}
+/// `AbstractMinecart.getDismountLocationForPassenger` of a cart at `position` whose box ends at `top` and whose motion direction is `face`: beside it on a floor with room for one of the rider's poses, else on top of it in the first pose the ceiling leaves room for.
+pub fn cart_dismount_location(
+    position: Vec3,
+    top: f64,
+    face: i32,
+    rider: &Rider,
+    world: &impl DismountWorld,
+) -> (Vec3, Option<Pose>) {
+    let [bx, by, bz] = position.components().map(|v| v.floor() as i32);
+    for &(pose, dimensions) in &rider.poses {
+        let half = f64::from(dimensions.width.min(1.0) / 2.0);
+        // `POSE_DISMOUNT_HEIGHTS`.
+        let heights: &[i32] = match pose {
+            Pose::Swimming => &[0, 1],
+            _ => &[0, 1, -1],
+        };
+        for y in heights.iter().map(|dy| by + dy) {
+            for (dx, dz) in dismount_offsets(face) {
+                let p = [bx + dx, y, bz + dz];
+                let floor = world.non_climbable_floor_height(p);
+                // DismountHelper.isBlockFloorValid.
+                if floor.is_infinite() || floor >= 1.0 {
+                    continue;
+                }
+                let [x, y, z] = p.map(f64::from);
+                let at = Vec3::new(x + 0.5, y + floor, z + 0.5);
+                let bounds = Aabb::new(
+                    Vec3::new(at.x - half, at.y, at.z - half),
+                    Vec3::new(
+                        at.x + half,
+                        at.y + f64::from(dimensions.height),
+                        at.z + half,
+                    ),
+                );
+                if world.can_dismount_to(bounds) {
+                    return (at, Some(pose));
+                }
+            }
+        }
+    }
+    let at = Vec3::new(position.x, top, position.z);
+    let [x, y, z] = at.components().map(|v| v.floor() as i32);
+    let fits = |height: f64| {
+        let blocks = (top - f64::from(y) + height).ceil() as i32;
+        // DismountHelper.findCeilingFrom.
+        (y..y + blocks)
+            .find_map(|y| Some(f64::from(y) + world.ceiling([x, y, z])?))
+            .is_none_or(|ceiling| top + height <= ceiling)
+    };
+    let pose = (rider.poses.iter())
+        .find(|(_, dimensions)| fits(f64::from(dimensions.height)))
+        .map(|&(pose, _)| pose);
+    (at, pose)
 }
 /// `AbstractHorse.getDismountLocationForPassenger`: out of the horse's box to the main hand's side first, then the other, then its own position.
 pub(in crate::game::server_side) fn horse_dismount_location(
@@ -1826,6 +1894,12 @@ pub mod tests {
                 f64::NEG_INFINITY
             }
         }
+        fn non_climbable_floor_height(&self, p: [i32; 3]) -> f64 {
+            self.floor_height(p)
+        }
+        fn ceiling(&self, p: [i32; 3]) -> Option<f64> {
+            self.solid(p).then_some(0.0)
+        }
         fn can_dismount_to(&self, bounds: Aabb) -> bool {
             let (lo, hi) = (bounds.min_position(), bounds.max_position());
             let cells = |a: f64, b: f64| a.floor() as i32..=(b - 1.0e-7).floor() as i32;
@@ -2025,6 +2099,41 @@ pub mod tests {
         // An unsaddled nautilus cannot jump at all (`AbstractNautilus.canJump`).
         m.extra.set_saddled(false);
         assert_eq!(start_riding_jump(&mut m, &base, 100), None);
+    }
+
+    #[cfg(test)]
+    /// `AbstractMinecart.getDismountLocationForPassenger` with no floor beside the cart: on top of it, in the first pose under the ceiling.
+    #[test]
+    fn a_rider_on_top_of_a_cart_takes_the_pose_the_ceiling_leaves() {
+        let position = Vec3::new(0.5, 40.0, 0.5);
+        let off = |top: f64, blocks: &[[i32; 3]]| {
+            cart_dismount_location(position, top, 0, &rider(0.0), &Sea::with(blocks))
+        };
+        for (top, pose) in [
+            (40.2, Pose::Standing),
+            (40.5, Pose::Crouching),
+            (40.7, Pose::Swimming),
+        ] {
+            let at = Vec3::new(0.5, top, 0.5);
+            assert_eq!(off(top, &[[0, 42, 0]]), (at, Some(pose)));
+            assert_eq!(off(top, &[]), (at, Some(Pose::Standing)));
+        }
+    }
+
+    #[cfg(test)]
+    /// A crawling rider is offered no floor below the cart (`POSE_DISMOUNT_HEIGHTS`).
+    #[test]
+    fn a_rider_leaves_a_cart_onto_the_block_below_only_upright() {
+        let position = Vec3::new(0.5, 40.0, 0.5);
+        let (low, wall) = ([-1, 38, 0], [[-1, 40, 0], [-1, 41, 0]]);
+        let off = |blocks: &[[i32; 3]]| {
+            cart_dismount_location(position, 40.7, 0, &rider(0.0), &Sea::with(blocks))
+        };
+        assert_eq!(
+            off(&[low]),
+            (Vec3::new(-0.5, 39.0, 0.5), Some(Pose::Standing))
+        );
+        assert_eq!(off(&[low, wall[0], wall[1]]).0, Vec3::new(0.5, 40.7, 0.5));
     }
 
     #[cfg(test)]

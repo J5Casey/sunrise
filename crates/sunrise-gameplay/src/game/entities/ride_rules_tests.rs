@@ -301,3 +301,89 @@ fn every_player_aboard_hears_a_goat_mount_the_boat() {
         });
     });
 }
+
+/// Puts the block `name` with `properties` over its default state at `p`.
+fn put(game: &ServerGame<'_>, lp: &mut ServerTurn, p: [i32; 3], name: &str, props: &[[&str; 2]]) {
+    let registry = &game.pack.assets.registry;
+    let default = registry.default_state(name).unwrap();
+    let mut state = registry.state(default).unwrap().clone();
+    for [key, value] in props {
+        state.properties.insert((*key).into(), (*value).into());
+    }
+    let state = registry.id(&state).unwrap();
+    lp.common.lv.world.set(p[0], p[1], p[2], state).unwrap();
+}
+
+/// `LivingEntity.dismountTo` ends in `Entity.teleportPassengers`: what rides the rider goes along in the same tick.
+#[test]
+#[ignore = "daily"]
+fn what_rides_a_rider_moves_as_it_gets_off() {
+    floor(|game, lp| {
+        for (kind, height) in [("armor_stand", 1.975_f32), ("zombie", 0.0)] {
+            let cart = summon(game, lp, "minecart", "", AT);
+            let rider = summon(game, lp, kind, "IsBaby:0b", [2.5, 64.0, 2.5]);
+            let pig = summon(game, lp, "pig", "", [4.5, 64.0, 2.5]);
+            let boat = summon(game, lp, "oak_boat", "", [4.5, 64.0, 4.5]);
+            mount(game, lp, rider, cart);
+            mount(game, lp, pig, rider);
+            mount(game, lp, boat, pig);
+            stop(game, lp, rider);
+            assert_eq!(position(lp, rider), Vec3::new(0.5, 64.0, -0.5), "a {kind}");
+            for above in [pig, boat] {
+                let at = position(lp, above);
+                assert_eq!([at.x, at.z], [0.5, -0.5], "{above:?} on a {kind}");
+                assert!(rides(lp, above), "{above:?} stays on");
+            }
+            if height > 0.0 {
+                let seat = 64.0 + f64::from(height);
+                assert!((position(lp, pig).y - seat).abs() < 1.0e-6, "{seat}");
+                let tag = game.entity_tag_in_level(lp, pig, true).unwrap();
+                let saved = sunrise_sim::save::doubles(&position(lp, pig).components());
+                assert_eq!(tag.get("Pos"), Some(&saved));
+            }
+        }
+    });
+}
+
+/// `AbstractMinecart.getMotionDirection`: a quarter turn from the cart's facing, or its facing itself with `minecart_improvements`.
+#[test]
+#[ignore = "daily"]
+fn a_cart_lets_its_rider_off_beside_its_motion_direction() {
+    floor(|game, lp| {
+        for (improved, beside) in [(false, [0.5, -0.5]), (true, [-0.5, 0.5])] {
+            if improved {
+                crate::game::lava_cauldron_contact_tests::with_new_minecarts(game);
+            }
+            for kind in ["armor_stand", "zombie"] {
+                let cart = summon(game, lp, "minecart", "", AT);
+                let rider = summon(game, lp, kind, "IsBaby:0b", [2.5, 64.0, 2.5]);
+                mount(game, lp, rider, cart);
+                stop(game, lp, rider);
+                let at = position(lp, rider);
+                assert_eq!([at.x, at.z], beside, "a {kind}, improvements {improved}");
+            }
+        }
+    });
+}
+
+/// `DismountHelper.nonClimbableShape`: a ladder and an open trapdoor leave the block below as the floor.
+#[test]
+#[ignore = "daily"]
+fn a_rider_gets_off_a_cart_into_a_ladder_or_an_open_trapdoor() {
+    floor(|game, lp| {
+        for (block, props) in [
+            ("ladder", &[["facing", "south"]][..]),
+            ("oak_trapdoor", &[["facing", "south"], ["open", "true"]][..]),
+        ] {
+            put(game, lp, [0, 64, -1], &format!("minecraft:{block}"), props);
+            for kind in ["armor_stand", "zombie"] {
+                let cart = summon(game, lp, "minecart", "", AT);
+                let rider = summon(game, lp, kind, "IsBaby:0b", [2.5, 64.0, 2.5]);
+                mount(game, lp, rider, cart);
+                stop(game, lp, rider);
+                let beside = Vec3::new(0.5, 64.0, -0.5);
+                assert_eq!(position(lp, rider), beside, "a {kind} by the {block}");
+            }
+        }
+    });
+}

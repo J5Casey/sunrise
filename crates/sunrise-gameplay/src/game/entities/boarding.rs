@@ -23,6 +23,7 @@ use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::store::{
     entity_store::StoreView,
     family::Family,
+    key::EntityKey,
     level_lifetime::{LevelInstance, LevelPin, LevelRegistryPin as _},
     occupant::ServerOccupant,
     riding::RideRefusal,
@@ -1008,6 +1009,46 @@ impl ServerGame<'_> {
         self.place_riders(lp, &[(rider, Vec3::new(at.x, at.y, at.z))]);
     }
 
+    /// `Entity.teleportPassengers`: everything aboard `root` takes its seat by `snapTo`, each vehicle before its own riders.
+    pub(in crate::game) fn teleport_passengers(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        root: ServerOccupant,
+    ) {
+        for rider in lp.common.lv.store.riding().all_passengers_preorder(root) {
+            let Some(vehicle) = lp.common.lv.store.riding().vehicle_of(rider) else {
+                continue;
+            };
+            let Some(key) = rider.entity_key() else {
+                self.position_passenger(lp, vehicle, rider);
+                continue;
+            };
+            if let Some(at) = self.server_passenger_riding_position(lp, vehicle, rider) {
+                self.snap_entity(lp, key, Vec3::new(at.x, at.y, at.z));
+            }
+        }
+    }
+
+    /// `Entity.snapTo(x, y, z)` for the entity of row `key`: its old position moves along and its motion stays.
+    pub(in crate::game) fn snap_entity(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        at: Vec3,
+    ) {
+        let Some(mut base) = lp.common.lv.store.base(key).copied() else {
+            return;
+        };
+        if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
+            sunrise_sim::mobs::living::teleports::snap_to(m, &mut base, at);
+            self.commit_base(lp, key, &base);
+            return;
+        }
+        if let Some(entity) = self.riding_entity_ref(lp, ServerOccupant::Entity(key)) {
+            let _ = self.entity_set_pos(lp, entity, at.components());
+        }
+    }
+
     /// The seat a player passenger takes on `vehicle`: a boat's own, else the vehicle type's override or the shared seat math.
     fn player_passenger_seat(
         &self,
@@ -1113,7 +1154,6 @@ mod tests {
     use std::num::NonZeroU32;
     use sunrise_sim::lan::player_record::BodyGuard;
     use sunrise_sim::store::{
-        key::EntityKey,
         riding::{RideRules, RidingGraph},
         riding_authority::Side,
     };
