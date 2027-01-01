@@ -404,7 +404,7 @@ impl crate::game::ServerGame<'_> {
         let riding = lp.common.lv.store.riding();
         Some(riding.root_of(entity) == riding.root_of(other))
     }
-    /// `Entity.getDismountLocationForPassenger` for a player, mob or armor stand, read only: no pose change and no ride hook.
+    /// `Entity.getDismountLocationForPassenger` for any living passenger, read only: no pose change and no ride hook.
     pub(in crate::game) fn entity_dismount_location(
         &self,
         lp: &crate::game::server_side::ServerTurn,
@@ -836,14 +836,7 @@ impl crate::game::ServerGame<'_> {
         rider: u32,
     ) -> Option<Vec3> {
         let rider = self.body_rider(lp, rider)?;
-        let key = self.riding_wire_key(lp, vehicle)?;
-        if lp.common.lv.bodies.boats.contains(key) {
-            return Some(self.boat_dismount(lp, key, &rider).0);
-        }
-        if let Some((_, mount, base)) = self.mob_and_base(lp, vehicle) {
-            return Some(self.mount_dismount(lp, (mount, base), &rider));
-        }
-        Some(self.cart_dismount(lp, vehicle, &rider)?.0)
+        Some(self.vehicle_dismount(lp, vehicle, &rider)?.0)
     }
 
     /// `LivingEntity.dismountVehicle` for a rider that is no player, off `vehicle` now: one that is not living stays where it sat.

@@ -1363,20 +1363,12 @@ impl crate::game::ServerGame<'_> {
                 y,
             ));
         }
-        if let Some(key) = super::entity_key_of(store, v).filter(|&key| bodies.boats.contains(key))
-        {
-            return Some(self.boat_mob_dismount_target(lp, key, mob, mob_base.yaw));
-        }
-        if let Some((mount, base)) = mob_row(lp, v) {
-            let synced = sunrise_sim::mobs::mob_synced_ref(store, self.mob_key_by_id(lp, rider)?)?;
-            let rider = Rider {
-                main_arm_left: synced.main_arm_left(),
-                ..Rider::mob(mob, mob_base.yaw)
-            };
-            return Some(self.mount_dismount(lp, (mount, base), &rider));
-        }
-        let rider = Rider::mob(mob, mob_base.yaw);
-        self.cart_dismount(lp, v, &rider)
+        let synced = sunrise_sim::mobs::mob_synced_ref(store, self.mob_key_by_id(lp, rider)?)?;
+        let rider = Rider {
+            main_arm_left: synced.main_arm_left(),
+            ..Rider::mob(mob, mob_base.yaw)
+        };
+        self.vehicle_dismount(lp, v, &rider)
             .map(|d| d.0)
             .or_else(|| self.seat(lp, v).map(|seat| seat.dismount()))
     }

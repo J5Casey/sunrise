@@ -907,8 +907,7 @@ impl crate::game::ServerGame<'_> {
         }
         owner_saved
     }
-    /// Save a departing guest, capturing the seat height before removing the ride.
-    /// The integrated owner also supplies the world's embedded player record.
+    /// `PlayerList.remove`'s save: the player is written as it rides (`Entity.saveWithoutId`), then `take_parent_vehicle` ends the ride.
     pub fn save_guest(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -6205,6 +6204,43 @@ pub(in crate::game) mod tests {
                         .is_none(),
                     "the boat left the world with its only rider"
                 );
+            });
+        });
+    }
+
+    /// `PlayerList.remove` saves before `stopRiding`: the file holds the vehicle's x and z and the seat's height, not the place the player gets off at.
+    #[test]
+    #[ignore = "daily"]
+    fn a_leaving_rider_is_saved_before_it_gets_off() {
+        use sunrise_core::geometry::Vec3;
+        use sunrise_sim::lan::hub::HostEvent;
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            game.with_turn(|game, lp| {
+                let (boat, at) = (700, Vec3::new(2.25, 64.0, 3.75));
+                super::tests::put_boat(game, lp, boat, at);
+                game.as_player(lp, 13, |game, lp| game.start_riding(lp, boat))
+                    .expect("guest 13 takes a turn");
+                let seat = [at.x + 0.2, 64.4, at.z - 0.2];
+                super::super::native_guest_turn_tests::with_guest_body(game, 13, |parts| {
+                    parts.body.set_position(seat)
+                });
+                let host = game.server.lan.as_mut().unwrap();
+                let i = host.hub.guests.iter().position(|g| g.conn == 13).unwrap();
+                let guest = host.hub.guests.remove(i, &mut game.server.players);
+                let uuid = guest.uuid;
+                let host = game.server.lan.take().unwrap();
+                let left = HostEvent::Left(Box::new(guest));
+                game.server.lan = game.lan_process_events(lp, host, [left], [0.5, 64.0, 0.5]);
+                let rel = sunrise_sim::save::root::RelPath::new(&format!(
+                    "players/data/{}.dat",
+                    sunrise_protocol::crypto::uuid_string(uuid)
+                ))
+                .expect("a player file path is plain");
+                let root = game.server.session.0.root().unwrap();
+                let saved = root.read_dat(&rel).unwrap().expect("the leaver is saved");
+                let expected = sunrise_sim::save::doubles(&[at.x, seat[1], at.z]);
+                assert_eq!(saved.get("Pos"), Some(&expected));
+                assert!(saved.get("RootVehicle").is_some(), "its boat goes along");
             });
         });
     }

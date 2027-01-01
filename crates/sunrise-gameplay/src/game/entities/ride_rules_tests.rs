@@ -10,11 +10,13 @@ use crate::game::{
 use mod_api::StartRidingRefusal;
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
-use sunrise_gameplay_common::game::commands_common::Target;
+use sunrise_gameplay_common::game::commands_common::{CommandsCommonGameExt2 as _, Target};
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+use sunrise_gameplay_common::minecart_seat::dismount_offsets;
 use sunrise_sim::{
     mobs::{MobEvent, Who},
     motion::PlayerMotion,
+    pose::Pose,
     store::occupant::ServerOccupant,
 };
 
@@ -236,7 +238,7 @@ fn a_dragon_gets_off_where_its_vehicle_lets_it() {
 #[ignore = "daily"]
 fn water_a_stab_and_an_eject_set_the_rider_down_off_the_mount() {
     floor(|game, lp| {
-        let top = Vec3::new(0.5, 64.0 + f64::from(0.9_f32), 0.5);
+        let beside = Vec3::new(-0.5, 64.0, 0.5);
         for how in ["water", "stab", "eject"] {
             let pig = summon(game, lp, "pig", "", AT);
             let zombie = summon(game, lp, "zombie", "IsBaby:0b", [2.5, 64.0, 2.5]);
@@ -259,7 +261,7 @@ fn water_a_stab_and_an_eject_set_the_rider_down_off_the_mount() {
                 }
             }
             assert!(!rides(lp, zombie), "{how}");
-            assert_eq!(position(lp, zombie), top, "{how}");
+            assert_eq!(position(lp, zombie), beside, "{how}");
             assert!(game.as_console(lp, |g, lp| g.run_command(lp, "kill @e[type=!player]")));
             game.tick_entities_walk(lp, true).unwrap();
         }
@@ -385,5 +387,44 @@ fn a_rider_gets_off_a_cart_into_a_ladder_or_an_open_trapdoor() {
                 assert_eq!(position(lp, rider), beside, "a {kind} by the {block}");
             }
         }
+    });
+}
+
+/// `AbstractMinecart.getDismountLocationForPassenger` for a player: the same search, with the pose that fits.
+#[test]
+#[ignore = "daily"]
+fn a_player_leaves_a_cart_onto_a_slab_and_crawls_out_of_a_low_tunnel() {
+    with_guests(|game| {
+        game.with_turn(|game, lp| {
+            lay_floor(game, lp);
+            game.build_registries();
+            let body = PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 2.5));
+            give_admitted_guest_body(game, lp, 12, body, true);
+            let cart = summon(game, lp, "minecart", "", AT);
+            let leave = |game: &mut ServerGame<'_>, lp: &mut ServerTurn| {
+                mount(game, lp, Target::Guest(12), cart);
+                let key = entity_key(lp, cart.entity_id().unwrap()).unwrap();
+                game.as_player(lp, 12, |game, lp| game.dismount_cart(lp, key))
+                    .unwrap();
+                let guest = game.command_guest_read(lp, 12).unwrap();
+                let motion = guest.body.body.motion().unwrap();
+                (motion.position, motion.pose)
+            };
+            put(
+                game,
+                lp,
+                [0, 64, -1],
+                "minecraft:stone_slab",
+                &[["type", "bottom"]],
+            );
+            let on_slab = Vec3::new(0.5, 64.5, -0.5);
+            assert_eq!(leave(game, lp), (on_slab, Pose::Standing));
+            put(game, lp, [0, 64, -1], "minecraft:air", &[]);
+            for (x, z) in dismount_offsets(1) {
+                put(game, lp, [x, 65, z], "minecraft:stone", &[]);
+            }
+            let in_tunnel = Vec3::new(0.5, 64.0, -0.5);
+            assert_eq!(leave(game, lp), (in_tunnel, Pose::Swimming));
+        });
     });
 }

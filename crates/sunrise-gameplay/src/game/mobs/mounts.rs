@@ -1062,19 +1062,28 @@ impl ServerGame<'_> {
         yaw: f32,
         p: &PlayerMotion,
     ) -> Option<Vec3> {
+        Some(
+            self.vehicle_dismount(lp, vehicle, &self.player_rider(yaw, p))?
+                .0,
+        )
+    }
+    /// `getDismountLocationForPassenger` of the boat, mob or cart `vehicle`, and the pose `rider` takes there; None for any other vehicle.
+    pub(in crate::game::server_side) fn vehicle_dismount(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        vehicle: u32,
+        rider: &Rider,
+    ) -> Option<(Vec3, Option<Pose>)> {
         let lv = &lp.common.lv;
         let key = lv.store.by_id(EntityId::new(vehicle)?)?.entity_key()?;
         if lv.bodies.boats.contains(key) {
-            return Some(self.boat_player_dismount_target(lp, key, yaw));
+            return Some(self.boat_dismount(lp, key, rider));
         }
-        if lv.bodies.carts.contains(key) {
-            return Some(self.cart_player_dismount_target(lp, key));
+        if let Some((mount, base)) = mob_body(lp, key) {
+            let world = GameDismountWorld(self, lp);
+            return Some(dismount_location(&Mount::of(mount, base), rider, &world));
         }
-        let (mount, base) = mob_body(lp, key)?;
-        Some(
-            self.mount_player_dismount(lp, &Mount::of(mount, base), yaw, p)
-                .0,
-        )
+        self.cart_dismount(lp, vehicle, rider)
     }
     /// `AbstractHorse.tameWithName`: the acting player owns `mob`, then gets the `tame_animal` trigger.
     pub(in crate::game::server_side) fn tame_mount(
@@ -2313,5 +2322,3 @@ use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
 use sunrise_gameplay_common::game::native_hooks::ModGameExt1 as _;
 
 use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
-
-use sunrise_gameplay_common::game::minecarts::CartDismountGameExt as _;
