@@ -1,4 +1,5 @@
 //! Falling block entities (`FallingBlockEntity.tick`): the move (`fall_step`), its landing's end (`finish_falling_step`) and the drop (`drop_falling_block`).
+use super::nether_portal::FallingExit;
 use super::*;
 use crate::game::deflect::with_flag;
 use sunrise_core::position::BlockPos;
@@ -357,7 +358,7 @@ impl crate::game::ServerGame<'_> {
                 let _span = sunrise_level::spans::guard("falling_landing");
                 self.finish_falling_block(lp, key, owner, pos, stuck_in_water)
             }
-            FallStep::Falling => unreachable!(),
+            FallStep::Falling | FallStep::Gateway(_) => unreachable!(),
         }
     }
 
@@ -381,7 +382,7 @@ impl crate::game::ServerGame<'_> {
         if self.common.res.facts().is_air(f.state) {
             return Ok(FallStep::Gone);
         }
-        if self.awaits_end_crossing(lp, root) {
+        if self.awaits_end_crossing(lp, root) || self.awaits_gateway_exit(lp, id) {
             return Ok(FallStep::Falling);
         }
         f.previous = from;
@@ -597,13 +598,16 @@ impl crate::game::ServerGame<'_> {
             return Ok(FallStep::Falling);
         }
         // FallingBlockEntity.tick handles its portal after the move's block effects; a crossing it records keeps the block falling in its level until the transfer drains.
-        let Some(destination) = self.falling_through_portal(lp, key, f) else {
-            return Ok(self.fall_landing(lp, f, velocity, next));
-        };
-        Ok(self.fall_crossing(lp, key, f, velocity, next, destination))
+        Ok(match self.falling_through_portal(lp, key, f) {
+            None => self.fall_landing(lp, f, velocity, next),
+            Some(FallingExit::Gateway(entry)) => FallStep::Gateway(entry),
+            Some(FallingExit::Level(destination)) => {
+                self.fall_crossing(lp, key, f, velocity, next, destination)
+            }
+        })
     }
 
-    /// `FallingBlockEntity.teleport`: only a crossing into or out of the End keeps the source's landing tick (`forceTickAfterTeleportToDuplicate`), run on a copy so the traveller stays whole for the arrival copy.
+    /// `FallingBlockEntity.teleport` into another level: the block ends its tick in the air; only a crossing into or out of the End keeps the source's landing tick (`forceTickAfterTeleportToDuplicate`), run on a copy so the traveller stays whole for the arrival copy.
     fn fall_crossing(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -636,8 +640,18 @@ impl crate::game::ServerGame<'_> {
             .any(|p| p.root == root && crosses_end(source, p.plan.dim))
     }
 
+    /// Whether the falling block `id` waits for a gateway's exit to load: it holds still, and lands where the exit puts it.
+    pub(in crate::game) fn awaits_gateway_exit(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        id: u32,
+    ) -> bool {
+        let waiting = &lp.lv.portal_states.gateway_arrivals;
+        waiting.iter().any(|arrival| arrival.traveller == id)
+    }
+
     /// The rest of `FallingBlockEntity.tick` after its portal: the drop out of the world, the landing decision and the air drag.
-    fn fall_landing(
+    pub(in crate::game) fn fall_landing(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         f: &mut FallingBlock,

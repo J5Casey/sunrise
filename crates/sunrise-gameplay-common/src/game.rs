@@ -864,6 +864,8 @@ pub struct TransformContext<'a> {
 /// What a falling block's tick did (`FallingBlockEntity.tick`).
 pub enum FallStep {
     Falling,
+    /// Went into the End gateway here: it leaves once its move is stored, and lands where that puts it.
+    Gateway(BlockPos),
     Gone,
     /// Gave up falling: drops itself as an item here.
     Dropped(Vec3),

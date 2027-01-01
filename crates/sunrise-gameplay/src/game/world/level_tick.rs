@@ -147,7 +147,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     Step::ResolveEntityPortals => {
                         sunrise_level::spans::time("entity_portals", || {
-                            self.find_entity_portals(lp);
+                            super::nether_portal::forget_departed(lp);
                             self.resolve_arrivals(lp);
                         });
                         self.drain_transfers_at_level_tick(lp);
@@ -167,10 +167,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     Step::End => {
                         sunrise_level::spans::time("tick_end", || self.tick_end(lp))?;
-                        sunrise_level::spans::time("end_gateways", || {
-                            self.find_end_gateway_portals(lp);
-                            self.resolve_end_gateway_arrivals(lp)
-                        })?;
+                        span("end_gateways", || self.resolve_end_gateway_arrivals(lp));
                         span("end_gateways", || self.keep_gateway_destinations(lp));
                     }
                     Step::MovingPistons => {

@@ -630,7 +630,6 @@ impl crate::game::ServerGame<'_> {
                 {
                     let fall_flying = sunrise_sim::mobs::mob_synced_ref(&lp.common.lv.store, key)
                         .is_some_and(|s| s.fall_flying());
-                    m.ai.nav.stop();
                     base.velocity = teleport_velocity(base.velocity, relative, fall_flying);
                     if !fall_flying {
                         base.flags.set(BaseFlags::ON_GROUND, true);
