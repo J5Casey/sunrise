@@ -12,6 +12,7 @@ use super::{
     Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, Species, Who, armadillo,
     brain::{Timed, living_near},
     camel, equine,
+    item_sensor::RememberedDrop,
     path::{Path, PathNode},
     sniffer,
 };
@@ -97,12 +98,16 @@ impl<T> Slot<Vec<T>> {
 
 /// `PositionTracker`: an entity (`EntityTracker`: at its eyes or feet, and
 /// whether its block is the one at its eyes) or a block (`BlockPosTracker`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Tracker {
     Entity {
         who: Who,
         eye: bool,
         block_eye: bool,
+    },
+    Item {
+        drop: RememberedDrop,
+        eye: bool,
     },
     Block([i32; 3]),
     /// A `BlockPosTracker` of a point, not of a block's middle.
@@ -126,6 +131,13 @@ impl Tracker {
                     t.position.z,
                 ]
             }),
+            Tracker::Item { ref drop, eye } => {
+                let mut at = drop.position(w.side.dropped_items());
+                if eye {
+                    at.y += crate::entities::ItemEntity::EYE_HEIGHT;
+                }
+                Some(at.components())
+            }
             Tracker::Block(p) => Some([
                 f64::from(p[0]) + 0.5,
                 f64::from(p[1]) + 0.5,
@@ -144,6 +156,7 @@ impl Tracker {
                     block_of(t.position)
                 }
             }),
+            Tracker::Item { ref drop, .. } => Some(block_of(drop.position(w.side.dropped_items()))),
             Tracker::Block(p) => Some(p),
             Tracker::Point(p) => Some(block_of(p)),
         }
@@ -154,7 +167,7 @@ fn block_of(p: Vec3) -> [i32; 3] {
 }
 
 /// `WalkTarget`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WalkTarget {
     pub target: Tracker,
     pub speed: f32,
@@ -210,6 +223,7 @@ pub struct Memories {
     pub sniffer_happy: Slot<bool>,
     pub sniff_cooldown: Slot<()>,
     pub gaze_cooldown_ticks: Slot<i32>,
+    pub nearest_wanted_item: Slot<RememberedDrop>,
     pub transport_items_cooldown_ticks: Slot<i32>,
     pub nearest_attackable: Slot<Who>,
     pub attack_target: Slot<Who>,
@@ -251,6 +265,7 @@ impl Memories {
         self.sniffer_happy.tick();
         self.sniff_cooldown.tick();
         self.gaze_cooldown_ticks.tick();
+        self.nearest_wanted_item.tick();
         self.transport_items_cooldown_ticks.tick();
         self.visited_block_positions.tick();
         self.unreachable_transport_block_positions.tick();
@@ -286,6 +301,7 @@ impl Act {
 /// Which brain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Allay,
     Armadillo,
     Axolotl,
     Sniffer,
@@ -299,7 +315,9 @@ pub enum Kind {
     Camel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+type WantsItem = fn(&Mob, &MobWorld<'_>, &crate::items::ItemStack) -> bool;
+
+#[derive(Clone, Copy, Debug)]
 enum Sensor {
     Living,
     AxolotlAttackables,
@@ -308,6 +326,7 @@ enum Sensor {
     Players,
     Tempting,
     AdultAnyType,
+    NearestItem(WantsItem),
 }
 impl Sensor {
     /// `Sensor.scanRate`: each of these is made with the default.
@@ -319,6 +338,12 @@ impl Kind {
     /// `BRAIN_PROVIDER`'s sensors, in order.
     fn sensors(self) -> &'static [Sensor] {
         match self {
+            Kind::Allay => &[
+                Sensor::Living,
+                Sensor::Players,
+                Sensor::HurtBy,
+                Sensor::NearestItem(|m, _, stack| super::allay::wants_item(m, stack)),
+            ],
             Kind::Armadillo => &[
                 Sensor::Living,
                 Sensor::HurtBy,
@@ -405,6 +430,7 @@ pub fn kind_of(m: &Mob) -> Option<Kind> {
 /// The brain kind of a species, if it has one.
 pub(super) fn kind_for_species(species: Species) -> Option<Kind> {
     match species {
+        Species::Allay => Some(Kind::Allay),
         Species::Armadillo => Some(Kind::Armadillo),
         Species::Axolotl => Some(Kind::Axolotl),
         Species::Sniffer => Some(Kind::Sniffer),
@@ -433,6 +459,8 @@ fn build(m: &mut Mob, seeds: &mut dyn FnMut() -> i64) {
         (kind == Kind::CopperGolem).then(|| 60 + m.random.next_int_bound(40).unwrap_or(0));
     let rates = kind.sensors().iter().map(|s| (*s, s.scan_rate()));
     let (list, sensors) = super::brain::born(&mut m.random, rates, seeds, |seeds| match kind {
+        // The allay's existing goals consume its brain's item sensor.
+        Kind::Allay => Vec::new(),
         Kind::Armadillo => armadillo_package(seeds),
         Kind::Axolotl => axolotl_package(seeds()),
         Kind::Sniffer => sniffer_package(seeds()),
@@ -711,7 +739,7 @@ fn update_activity(m: &mut Mob, base: &mut EntityBase, synced: MobSyncedRef<'_>,
         Kind::Sniffer => &[Act::Dig, Act::Sniff, Act::Idle],
         Kind::Ghastling | Kind::Armadillo => &[Act::Panic, Act::Idle],
         // `TadpoleAi.updateActivity`: `setActiveActivityToFirstValid(IDLE)`.
-        Kind::CopperGolem | Kind::Tadpole | Kind::Camel => &[Act::Idle],
+        Kind::Allay | Kind::CopperGolem | Kind::Tadpole | Kind::Camel => &[Act::Idle],
         Kind::Axolotl => unreachable!(),
     };
     for &a in order {
@@ -754,7 +782,7 @@ const EXPLORED_MAX: usize = 20;
 
 // ---- Sensors ------------------------------------------------------------
 
-fn tick_sensors(
+pub(super) fn tick_sensors(
     m: &mut Mob,
     base: &EntityBase,
     synced: MobSyncedRef<'_>,
@@ -792,6 +820,17 @@ fn tick_sensors(
             Sensor::Players => sense_players(m, base, synced, w),
             Sensor::Tempting => sense_tempting(m, base, w),
             Sensor::AdultAnyType => sense_adult(m, base, w),
+            Sensor::NearestItem(wants) => {
+                let item = w
+                    .side
+                    .dropped_items()
+                    .filter(|_| w.can_grief(base.id.get()))
+                    .and_then(|items| {
+                        let id = items.nearest_wanted(m, base, w, |stack| wants(m, w, stack))?;
+                        items.remember(id)
+                    });
+                mem(m).nearest_wanted_item.set_opt(item);
+            }
         }
     }
 }
@@ -2223,7 +2262,8 @@ fn tracker_visible(m: &mut Mob, base: &EntityBase, w: &MobWorld, t: Tracker) -> 
         Tracker::Entity { who, .. } => {
             w.target_info(who).is_some_and(|i| i.alive) && visible_contains(m, base, w, who)
         }
-        Tracker::Block(_) | Tracker::Point(_) => true,
+        // EntityTracker only checks the visible-living memory for living targets.
+        Tracker::Item { .. } | Tracker::Block(_) | Tracker::Point(_) => true,
     }
 }
 /// `MoveToTargetSink.reachedTarget`.
@@ -2307,7 +2347,7 @@ fn panic_pos(m: &mut Mob, base: &EntityBase, w: &MobWorld, fly: bool) -> Option<
 fn lock_gaze_and_walk(m: &mut Mob, partner: Who, speed: f32, close: i32) {
     let t = Tracker::entity(partner, true);
     let mm = mem(m);
-    mm.look_target.set(t);
+    mm.look_target.set(t.clone());
     mm.walk_target.set(WalkTarget {
         target: t,
         speed,
@@ -2333,7 +2373,7 @@ pub(super) fn follow_temptation_close(m: &mut Mob) -> f64 {
                 2.0
             }
         }
-        Kind::Ghastling | Kind::CopperGolem => 3.0,
+        Kind::Allay | Kind::Ghastling | Kind::CopperGolem => 3.0,
     }
 }
 fn breed_close(m: &Mob) -> i32 {
@@ -3507,11 +3547,12 @@ fn who(w: Who) -> String {
         Who::Mob(id) => format!("e{id}"),
     }
 }
-fn tracker(t: Tracker) -> String {
+fn tracker(t: &Tracker) -> String {
     match t {
-        Tracker::Entity { who: e, .. } => who(e),
-        Tracker::Block(p) => pos(p),
-        Tracker::Point(p) => pos(block_of(p)),
+        Tracker::Entity { who: e, .. } => who(*e),
+        Tracker::Item { drop, .. } => format!("e{}", drop.id().get()),
+        Tracker::Block(p) => pos(*p),
+        Tracker::Point(p) => pos(block_of(*p)),
     }
 }
 
@@ -3598,11 +3639,11 @@ pub fn describe(m: &Mob) -> Option<(String, String)> {
     );
     slot!("walk_target", mm.walk_target, |t: &WalkTarget| format!(
         "{}/{:x}/{}",
-        tracker(t.target),
+        tracker(&t.target),
         t.speed.to_bits(),
         t.close
     ));
-    slot!("look_target", mm.look_target, |t: &Tracker| tracker(*t));
+    slot!("look_target", mm.look_target, |t: &Tracker| tracker(t));
     slot!("breed_target", mm.breed_target, |e: &Who| who(*e));
     slot!("path", mm.path, |p: &Path| format!("path{}", pos(p.target)));
     slot!("hurt_by", mm.hurt_by, |_: &bool| "DamageSource".to_string());

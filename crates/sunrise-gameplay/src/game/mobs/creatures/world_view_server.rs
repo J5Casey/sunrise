@@ -12,6 +12,14 @@ use sunrise_world::registry::BlockRegistry;
 
 /// The game's own side, for a tick that only reads it: each query builds the borrowed tables.
 impl SideLevel for crate::game::server_side::ServerAtRef<'_, '_> {
+    fn dropped_items(&self) -> Option<sunrise_sim::mobs::item_sensor::DroppedItems<'_>> {
+        let lv = &self.lp.common.lv;
+        Some(sunrise_sim::mobs::item_sensor::DroppedItems::new(
+            &lv.store,
+            &lv.bodies.items,
+        ))
+    }
+
     fn is_raining_at(&self, world: &World, pos: BlockPos) -> bool {
         sunrise_gameplay_common::game_side!(self.lp; self.g, self.g.side_game_side_meta(&self.lp.common, &self.lp.pl))
             .is_raining_at(world, pos)

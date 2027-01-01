@@ -3320,6 +3320,9 @@ fn finish_server_ai_step_from(
         // Warden.customServerAiStep: the brain and its bookkeeping.
         super::warden::server_ai_step(m, base, synced, w, level, events);
     }
+    if m.species() == Species::Allay {
+        super::animal_brain::tick_sensors(m, base, synced.read(), w, level.damage_tags());
+    }
     // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's only while it is a ghastling), then updateActivity.
     if animal_brain_active
         && let Some((event, resume)) =
