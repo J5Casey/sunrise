@@ -1010,8 +1010,6 @@ sunrise-gameplay game::mods::tests::a_mods_declared_attribute_reaches_rows_the_l
 sunrise-gameplay game::mods::tests::a_mods_declared_entity_attributes_reach_spawn_and_the_live_map lib daily resources
 sunrise-client cut_layout::game::server_side::mods_server::tests::inventory::code_only_reload_publishes_one_new_inventory_after_prepare_and_preserves_old_readers lib daily resources
 sunrise-client cut_layout::game::client_side::mount_menu::reach_tests::a_guests_mount_menu_holds_to_its_own_entity_interaction_range_plus_four lib daily resources
-sunrise-client cut_layout::game::client_side::mount_menu::reach_tests::a_mount_moved_five_blocks_away_keeps_its_menu_open lib daily resources
-sunrise-client cut_layout::game::client_side::mount_menu::reach_tests::a_mount_past_seven_blocks_closes_its_menu lib daily resources
 sunrise-client cut_layout::game::server_side::mounts::camel_jump_tests::a_jump_without_power_or_saddle_posts_nothing lib daily resources
 sunrise-client cut_layout::game::server_side::mounts::camel_jump_tests::a_saddled_camels_riding_jump_posts_entity_action lib daily resources
 sunrise-client cut_layout::game::server_side::mounts::camel_jump_tests::control_each_accepted_jump_posts_one_entity_action lib daily resources

@@ -20,7 +20,7 @@ use sunrise_level::effects::PlayerEffects;
 use sunrise_protocol::packets::play::Clientbound as C;
 use sunrise_sim::{
     advancements::{self as adv, EntityView, Frame, ItemView, Progress, Tree},
-    lan::{PlayerKey, PlayerProgress as _},
+    lan::PlayerKey,
     motion::PlayerMotion,
     store::{base::EntityBase, occupant::ServerOccupant},
 };
@@ -466,132 +466,12 @@ impl crate::game::ServerGame<'_> {
     ) -> bool {
         adv::conditions(v, entities, &View(self, lp))
     }
-    /// `ExecuteCommand.checkCustomPredicate`: no seed/sequence override;
-    /// reached literal chance leaves use this active level's random source.
-    #[allow(dead_code)]
-    pub(in crate::game::server_side) fn command_conditions_hold(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        v: &Value,
-        this: Option<&EntityView>,
-        origin: [f64; 3],
-    ) -> bool {
-        let ctx = adv::Entities {
-            this,
-            origin,
-            tool: None,
-            event_block: None,
-            target: None,
-            interacting: None,
-        };
-        // An invalid reference anywhere fails the whole tree, even under an inversion.
-        if !adv::references_valid(v, &View(self, &*lp)) {
-            return false;
-        }
-        adv::conditions_with(v, &ctx, &mut |leaf, ctx| {
-            adv::literal_random_chance(leaf, &mut || {
-                lp.common.lv.world.random.get_mut().next_float()
-            })
-            .unwrap_or_else(|| adv::conditions(leaf, ctx, &View(self, &*lp)))
-        })
-    }
     /// The player as a command's predicates see it: with what it looks at.
     pub(in crate::game::server_side) fn player_entity(
         &self,
         lp: &crate::game::server_side::ServerTurn,
     ) -> EntityView {
         self.player_entity_looking(lp, true)
-    }
-    /// [`Self::entity_view_of`] for testing `predicate` (a predicate, a list
-    /// of conditions or an item modifier): the player with the level,
-    /// statistics, advancements and recipes it may ask for, and nothing
-    /// copied when it asks for none.
-    #[allow(dead_code)]
-    pub(in crate::game::server_side) fn entity_view_asked(
-        &self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        t: super::commands::Target,
-        predicate: &Value,
-    ) -> EntityView {
-        self.entity_view_asking(lp, t, adv::facts_asked_in(predicate))
-    }
-    /// [`Self::entity_view_asked`] with the holder's live scoreboard scores for
-    /// `entity_scores`. A target without a holder name has an empty score map;
-    /// reading it does not assign an identity.
-    #[allow(dead_code)]
-    pub(in crate::game::server_side) fn entity_view_scored(
-        &self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        t: super::commands::Target,
-        predicate: &Value,
-    ) -> EntityView {
-        let mut view = self.entity_view_asked(lp, t, predicate);
-        let scores = self.existing_holder_name(lp, t).map(|holder| {
-            self.common
-                .score
-                .board
-                .holder_scores(&holder)
-                .into_iter()
-                .map(|(objective, value)| (objective.name.clone(), value))
-                .collect()
-        });
-        view.scores = Some(scores.unwrap_or_default());
-        view
-    }
-    /// [`Self::entity_view_of`] with the player's records `asked` names.
-    #[allow(dead_code)]
-    pub(in crate::game::server_side) fn entity_view_asking(
-        &self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        t: super::commands::Target,
-        asked: adv::FactsAsked,
-    ) -> EntityView {
-        use super::commands::Target;
-        let mut view = self.entity_view_of(lp, t);
-        match t {
-            Target::Player => view.player_facts = self.player_facts(lp, asked),
-            Target::Guest(conn) => view.player_facts = self.guest_facts(lp, conn, asked),
-            _ => {}
-        }
-        view
-    }
-    /// [`Self::player_facts`] of a server's player who is not in place
-    /// (selectors leave out the one in place): its own records, kept on the
-    /// hub while another acts.
-    #[allow(dead_code)]
-    pub(in crate::game::server_side) fn guest_facts(
-        &self,
-        _lp: &crate::game::server_side::ServerTurn,
-        conn: u32,
-        asked: adv::FactsAsked,
-    ) -> adv::PlayerFacts {
-        let Some(host) = self.server.lan.as_ref() else {
-            return adv::PlayerFacts::default();
-        };
-        let Some(g) = host
-            .hub
-            .guest(conn)
-            .filter(|_| self.server.players.actor_conn() != Some(conn))
-        else {
-            return adv::PlayerFacts::default();
-        };
-        let Some((_, body, progress, _)) = self.server.players.all_view(g.player) else {
-            return adv::PlayerFacts::default();
-        };
-        let stats =
-            (self.server.players.get(g.player).map(|p| &p.common.stats)).filter(|s| s.loaded);
-        adv::PlayerFacts {
-            level: asked.level.then_some(progress.experience.level),
-            // The guest's food as last written back from its body.
-            food: Some((body.body.food(), body.body.saturation())),
-            stats: stats.filter(|_| asked.stats).map(|s| s.values.clone()),
-            advancements: asked
-                .advancements
-                .then(|| (self.common.adv.tree.clone(), progress.advancements.clone())),
-            recipes: asked
-                .recipes
-                .then(|| progress.data.recipe_book.recipes.clone()),
-        }
     }
     /// [`Self::player_entity`] for `trigger`'s criteria: what the player
     /// looks at, and its level, statistics, advancements and recipes, only

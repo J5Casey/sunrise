@@ -117,25 +117,6 @@ pub fn apply_block_contact(
     p.arrow = Some(st);
 }
 
-/// Run drag, gravity and the projectile base tick after a block contact. Returns false if the arrow expired. The caller publishes `PROJECTILE_LAND` first when the contact was accepted.
-pub fn finish_block_contact(p: &mut Projectile, body: ArrowBody<'_>, scene: &ArrowScene) -> bool {
-    let Some(mut st) = p.arrow.take() else {
-        return false;
-    };
-    Ticker {
-        p,
-        body,
-        st: &mut st,
-        scene,
-        client: false,
-    }
-    .finish();
-    p.stuck = st.in_ground;
-    let keep = !st.removed;
-    p.arrow = Some(st);
-    keep
-}
-
 /// One arrow tick whose hit is canceled (`ProjectileImpactEvent`): the arrow flies through its full movement: not stuck, nothing hurt, no hit.
 pub fn tick_through(
     p: &mut Projectile,
