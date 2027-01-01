@@ -320,7 +320,7 @@ fn mob_from_nbt_at(
         m.extra.forced_age = tag.get("ForcedAge").and_then(int_value).unwrap_or(0);
         synced.set_age_locked(flag(tag, "AgeLocked"));
     }
-    if is_animal(&m.kind.id) {
+    if crate::mobs::species::is_animal(m.species()) {
         m.extra.in_love = tag.get("InLove").and_then(int_value).unwrap_or(0);
         // Animal.readAdditionalSaveData: the player who fed it into love.
         m.extra.love_cause = crate::save::uuid_from_tag(tag.get("LoveCause"));
@@ -674,6 +674,7 @@ fn mob_from_nbt_at(
         m.extra.camel_sitting = tick < 0;
         // Camels are always tame (`Camel.register` in Sunrise).
         m.extra.tame = true;
+        crate::mobs::animal_brain::read_saved(&mut m, tag);
     }
     if crate::mobs::nautilus::is_nautilus(m.species()) {
         crate::mobs::nautilus::from_nbt(&mut m, tag);
@@ -745,19 +746,10 @@ fn mob_from_nbt_at(
     if m.species() == crate::mobs::Species::Armadillo {
         let state = text(tag.get("state"));
         let scute_time = number(tag.get("scute_time")).map(|t| t as i32);
-        crate::mobs::armadillo::load(
-            &mut m,
-            live_armadillo.is_none()
-                && matches!(
-                    tag.get("Brain").and_then(|brain| brain.get("memories")),
-                    Some(Tag::Compound(_))
-                ),
-            state.as_deref(),
-            scute_time,
-        );
         if live_armadillo.is_none() {
-            restore_armadillo_memories(&mut m, tag);
+            crate::mobs::animal_brain::read_saved(&mut m, tag);
         }
+        crate::mobs::armadillo::load(&mut m, state.as_deref(), scute_time);
     }
     if m.species() == crate::mobs::Species::Ravager {
         m.extra.counter = number(tag.get("AttackTick")).unwrap_or(0) as i32;

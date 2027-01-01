@@ -48,43 +48,30 @@ pub struct State {
 
 pub fn register(m: &mut Mob) {
     // LivingEntity builds the brain before the armadillo draws its scute timer.
-    super::animal_brain::init_armadillo(m);
+    super::animal_brain::make(m);
     m.extra.egg_time = super::ai::next_scute_time(m);
 }
 
-/// `Armadillo.readAdditionalSaveData`, after `LivingEntity`'s, which makes the
-/// brain again (its sensors delayed) when the tag has a `Brain`: the saved
-/// state through `switchToState` (`onSyncedDataUpdated` then restarts the time
-/// in that state), idle for a save that names none; then the time to the next
-/// scute when saved. Absent, it stays the constructor's draw: no second draw
-/// from the armadillo's random.
-pub fn load(m: &mut Mob, brain: bool, state: Option<&str>, scute_time: Option<i32>) {
-    if brain {
-        super::animal_brain::init_armadillo(m);
-    }
+/// `Armadillo.readAdditionalSaveData`, after `LivingEntity`'s, which reads the
+/// brain: the saved state through `switchToState` (`onSyncedDataUpdated` then
+/// restarts the time in that state), idle for a save that names none; then the
+/// time to the next scute when saved. Absent, it stays the constructor's draw:
+/// no second draw from the armadillo's random.
+pub fn load(m: &mut Mob, state: Option<&str>, scute_time: Option<i32>) {
     set_state(m, state_by_name(state));
     if let Some(t) = scute_time {
         m.extra.egg_time = t;
     }
 }
 
-/// A live load rebuilds a decoded brain from the resident entity's random.
-/// An unreadable brain leaves its current memories and sensor schedule in place.
-pub fn load_live_brain(m: &mut Mob, old: &mut Mob, decoded: bool, tag: &sunrise_core::nbt::Tag) {
-    m.staged_parts = std::mem::take(&mut old.staged_parts);
-    if decoded {
-        super::animal_brain::init_armadillo(m);
-        crate::entity_nbt::restore_armadillo_memories(m, tag);
-        old.ai.panicking = super::animal_brain::is_panicking(m);
-    } else {
-        m.extra.animal_brain = old.extra.animal_brain.take();
-        m.extra.armadillo.sensor = old.extra.armadillo.sensor;
-    }
-}
-
 /// The scare sensor's first delay is drawn after the other brain sensors.
 pub(super) fn delay_scare_sensor(m: &mut Mob) {
     m.extra.armadillo.sensor = m.random.next_int_bound(5).unwrap_or(0);
+}
+
+/// The scare sensor's wait goes with the brain a living armadillo keeps.
+pub(super) fn keep_scare_sensor(m: &mut Mob, old: &Mob) {
+    m.extra.armadillo.sensor = old.extra.armadillo.sensor;
 }
 
 /// `Armadillo.isScared`.
@@ -384,8 +371,7 @@ pub fn entity_event(m: &mut Mob, event: u8) {
 pub fn tick(m: &mut Mob, base: &EntityBase) {
     animate(m, base);
     if scared(m) {
-        // clampHeadRotationToBody with getMaxHeadYRot 0.
-        m.head_yaw += super::living::wrap(m.body_yaw - m.head_yaw);
+        m.clamp_head_to_body(0.0);
     }
     m.extra.armadillo.in_state_ticks += 1;
 }

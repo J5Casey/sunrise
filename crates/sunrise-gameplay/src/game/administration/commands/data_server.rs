@@ -267,15 +267,20 @@ impl crate::game::ServerGame<'_> {
                 if let Some(k) = kind {
                     set_key(&mut tag, "id", Tag::String(k.as_str().into()));
                 }
-                let (loaded_base, mut new, mut synced) = entity_nbt::mob_from_nbt_into(
-                    &tag,
-                    self.common.res.mob_types(),
-                    id,
-                    Some(self.common.pack.assets.registry),
-                    self.common.res.items(),
-                    key.and_then(|key| lp.common.lv.bodies.mobs.get(key)),
-                )
-                .ok_or_else(stale)?;
+                let live = key.and_then(|key| lp.common.lv.bodies.mobs.get(key));
+                let load = || {
+                    entity_nbt::mob_from_nbt_into(
+                        &tag,
+                        self.common.res.mob_types(),
+                        id,
+                        Some(self.common.pack.assets.registry),
+                        self.common.res.items(),
+                        live,
+                    )
+                };
+                // Vanilla builds no second mob, of any kind, so this one takes no seeds.
+                let loaded = sunrise_sim::random_source::discard_seeds(load);
+                let (loaded_base, mut new, mut synced) = loaded.ok_or_else(stale)?;
                 let angry_at = sunrise_sim::mobs::loaded_anger_target(&new, &tag);
                 sunrise_sim::mobs::armor::prepare(&new, self.common.motion.attributes());
                 self.resolve_loaded_profession(&loaded_base, &mut new);
@@ -296,13 +301,11 @@ impl crate::game::ServerGame<'_> {
                         unreadable_brain && slot.species() == sunrise_sim::mobs::Species::Allay;
                     new.random = slot.random.clone();
                     let mut old = std::mem::replace(slot, new);
-                    if slot.species() == sunrise_sim::mobs::Species::Armadillo {
-                        sunrise_sim::mobs::armadillo::load_live_brain(
-                            slot,
-                            &mut old,
-                            !unreadable_brain,
-                            &tag,
-                        );
+                    // A brain made with its mob stays, or is made again from the resident random.
+                    if slot.species() == sunrise_sim::mobs::Species::Armadillo
+                        || sunrise_sim::mobs::camel::is_camel(slot.species())
+                    {
+                        sunrise_sim::mobs::animal_brain::load_live(slot, &mut old, &tag);
                     }
                     // Entity.load updates saved data on the existing entity; lastTradedPlayer survives a live NoAI edit.
                     if slot.species() == sunrise_sim::mobs::Species::Villager {
@@ -1934,6 +1937,10 @@ impl crate::game::ServerGame<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "data/camel_brain_tests_server.rs"]
+mod camel_brain_tests;
 
 #[cfg(test)]
 #[path = "data/drop_chances_tests_server.rs"]

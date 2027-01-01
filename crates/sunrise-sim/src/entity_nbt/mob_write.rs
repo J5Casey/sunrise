@@ -723,7 +723,7 @@ pub fn write_mob(
         }
     }
     // Animal.addAdditionalSaveData: the love ticks left, whatever the save had.
-    if is_animal(id) {
+    if crate::mobs::species::is_animal(species) {
         map.insert("InLove".into(), Tag::Int(m.extra.in_love));
         // Animal.addAdditionalSaveData: the player who fed it.
         if let Some(cause) = m.extra.love_cause {
@@ -1044,6 +1044,7 @@ pub fn write_mob(
                     "LastPoseTick".into(),
                     Tag::Long(crate::mobs::camel::synced_pose_tick(m, entity, game_time)),
                 );
+                write_animal_memories(m, map);
             }
             if id == "minecraft:horse" {
                 let loaded = map.get_str("Variant").and_then(int_value);
@@ -1263,7 +1264,7 @@ pub fn write_mob(
         // the state it is in, which is always written (`idle` when it is not
         // rolled up).
         "minecraft:armadillo" => {
-            write_armadillo_memories(m, map);
+            write_animal_memories(m, map);
             map.insert(
                 "state".into(),
                 string(crate::mobs::armadillo::state_name(
