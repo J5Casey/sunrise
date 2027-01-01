@@ -5,7 +5,7 @@
 use super::level_sounds_common::LevelSound;
 use crate::game::server_side::creatures_server::borrowed_tick::mob_read;
 use mod_api::SoundSource;
-use sunrise_gameplay::allays::{AllayLevel, AllayPlayer, SightView};
+use sunrise_gameplay::allays::{AllayLevel, AllayPlayer};
 use {
     sunrise_items::items::ItemStack, sunrise_sim::first_person_sim::Hand,
     sunrise_sim::mobs::Species, sunrise_sim::mobs::allay, sunrise_sim::store::key::EntityKey,
@@ -167,19 +167,6 @@ impl AllayLevel for crate::game::server_side::ServerAt<'_, '_> {
             except_actor,
         );
     }
-    fn with_sight_view<R>(&self, scan: impl FnOnce(SightView<'_>) -> R) -> R {
-        let view = crate::game::server_side::ServerAtRef {
-            g: &*self.g,
-            lp: &*self.lp,
-        };
-        let w = view.mob_world_base(&[]);
-        scan(SightView {
-            store: &self.lp.common.lv.store,
-            mobs: &self.lp.common.lv.bodies.mobs,
-            dropped: &self.lp.common.lv.bodies.items,
-            line_of_sight: &|from_eye, to| w.line_of_sight(from_eye, to),
-        })
-    }
     fn trigger_block(&mut self, uuid: [i32; 4], name: &str, pos: [i32; 3], stack: &ItemStack) {
         self.g.for_each_player(&mut *self.lp, |g, lp| {
             if g.acting_uuid(&*lp) == uuid && !g.spectator(&lp.common) {
@@ -210,3 +197,104 @@ use sunrise_gameplay_common::game::tables::GameItems as _;
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::native_entity_refs::tests::{
+        prepare_entity_ticking_neighborhood, with_game_at,
+    };
+    use mod_api::EntityId;
+    use sunrise_core::{
+        geometry::Vec3,
+        position::ChunkPos,
+        prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS},
+        random::LegacyRandom,
+    };
+    use sunrise_sim::{
+        health::TestLevel,
+        mobs::{Mob, MobSyncedWork, animal_brain, item_sensor::DroppedItems},
+        store::base::{DEFAULT_MAX_AIR, EntityBase},
+    };
+
+    #[test]
+    #[ignore = "daily"]
+    fn allay_remembers_the_same_drop_between_item_sensor_ticks() {
+        let root = crate::prepared_test_root::prepared_root(&[WORLDGEN_INPUTS, SERVER_INPUTS]);
+        with_game_at(root, |game| {
+            game.with_turn(|game, lp| {
+                prepare_entity_ticking_neighborhood(game, lp, ChunkPos::new(0, 0));
+                let kind = game.common.res.mob_types()["minecraft:allay"].clone();
+                let mut mob = Mob::with_random(kind, 0.0, LegacyRandom::new(12_345));
+                let mut base = EntityBase::new(
+                    EntityId::new(99).unwrap(),
+                    mob.kind.type_key,
+                    [0; 4],
+                    Vec3::new(8.5, 201.0, 8.5),
+                    DEFAULT_MAX_AIR,
+                );
+                let gold = || ItemStack::new("minecraft:gold_ingot", 1);
+                mob.extra.set_main_hand_stack(Some(gold()));
+                let mut synced = MobSyncedWork::for_mob(&mob, None);
+                game.spawn_item(lp, gold(), [6.5, 201.0, 8.5], [0.0; 3], 0);
+                let west = game.just_spawned_item_key(lp).unwrap();
+                let west_id = lp.common.lv.store.base(west).unwrap().id;
+                let west_handle = game.server_mint_entity(lp, west_id.get()).unwrap();
+                game.spawn_item(lp, gold(), [10.8, 201.0, 8.5], [0.0; 3], 0);
+                let east = game.just_spawned_item_key(lp).unwrap();
+                let east_id = lp.common.lv.store.base(east).unwrap().id;
+                let mut test_level = TestLevel::new(0);
+                let mut level = test_level.level();
+
+                // Java 26.3 with the same seeded allay's sensor delay: scans
+                // on ticks 15 and 35. Movement and removal between scans do
+                // not change the remembered entity.
+                for tick in 1..=35 {
+                    if tick == 16 {
+                        assert!(game.entity_teleport_to(lp, west_handle, [7.75, 201.0, 8.5], None));
+                    }
+                    if tick == 17 {
+                        assert!(game.entity_teleport_to(
+                            lp,
+                            west_handle,
+                            [7.875, 201.0, 8.5],
+                            None
+                        ));
+                        assert!(game.remove_dropped(lp, west).is_some());
+                    }
+                    let view = crate::game::server_side::ServerAtRef { g: game, lp };
+                    let w = view.mob_world_base(&[]);
+                    animal_brain::tick(
+                        &mut mob,
+                        &mut base,
+                        &mut synced,
+                        &w,
+                        &mut level,
+                        &mut Vec::new(),
+                    );
+
+                    let wanted = allay::wanted_item(&mob);
+                    let live_x = wanted.and_then(|id| {
+                        DroppedItems::new(&lp.common.lv.store, &lp.common.lv.bodies.items)
+                            .by_id(id)
+                            .map(|(_, base)| base.position().x)
+                    });
+                    let expected = match tick {
+                        1..=14 => (None, None),
+                        15 => (Some(west_id), Some(6.5)),
+                        16 => (Some(west_id), Some(7.75)),
+                        17..=34 => (Some(west_id), None),
+                        _ => (Some(east_id), Some(10.8)),
+                    };
+                    assert_eq!((wanted, live_x), expected, "sensor tick {tick}");
+                    let tracked_x = allay::wanted_position(&mob, &w).map(|position| position[0]);
+                    let expected_x = match tick {
+                        17..=34 => Some(7.875),
+                        _ => expected.1,
+                    };
+                    assert_eq!(tracked_x, expected_x, "tracked position at tick {tick}");
+                }
+            });
+        });
+    }
+}

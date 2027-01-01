@@ -1636,8 +1636,6 @@ pub struct ServerPlayer {
     pub adv_unlocked: Vec<String>,
     /// Enchantment attribute modifiers on the player: (attribute, id, amount, operation).
     pub potion_enchant_modifiers: Vec<(String, String, f64, String)>,
-    /// The mount entity id whose seat last posed this player (`position_rider`).
-    pub(in crate::game) posed_rider: Option<u32>,
 }
 
 impl ServerPlayer {
@@ -1817,7 +1815,6 @@ impl ServerState {
             adv_changed: Default::default(),
             adv_unlocked: Default::default(),
             potion_enchant_modifiers: Default::default(),
-            posed_rider: None,
         });
         let server = Box::new(Self {
             fishing_turns: Vec::new(),
