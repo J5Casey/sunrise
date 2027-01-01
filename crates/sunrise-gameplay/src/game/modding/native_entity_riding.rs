@@ -3,7 +3,7 @@
 //! packet state; riding writes and the remaining reads are server-only.
 use super::{
     actors::ActorRef,
-    boarding::PlayerVehicleRidePolicy,
+    boarding::{PlayerVehicleRidePolicy, RideExit},
     commands::Target,
     mounts::Rider,
     mounts_common::steering_item,
@@ -137,6 +137,67 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
+    /// `Entity.gameEvent` of `rider` as it takes or leaves its place on `vehicle`, heard at the vehicle.
+    pub(in crate::game) fn post_ride_event(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        event: &'static str,
+        rider: ServerOccupant,
+        vehicle: ServerOccupant,
+    ) {
+        let at = match vehicle {
+            ServerOccupant::Entity(key) => lp
+                .common
+                .lv
+                .store
+                .base(key)
+                .map(|base| base.position().components()),
+            ServerOccupant::Player(_) => self
+                .riding_entity_ref(lp, vehicle)
+                .and_then(|vehicle| self.entity_position(lp, vehicle)),
+        };
+        let Some(at) = at else {
+            return;
+        };
+        let source = match rider {
+            ServerOccupant::Player(body) => self.riding_player_target(lp, body),
+            ServerOccupant::Entity(key) => {
+                let Some(id) = lp.common.lv.store.base(key).map(|base| base.id.get()) else {
+                    return;
+                };
+                let bodies = &lp.common.lv.bodies;
+                if bodies.mobs.contains(key) {
+                    Some(Target::Mob(id))
+                } else if bodies.armor_stands.contains(key) {
+                    Some(Target::Stand(id))
+                } else {
+                    let ctx = self.entity_event_context(lp, id, None);
+                    return self.post_game_event(lp, event, at, ctx);
+                }
+            }
+        };
+        self.entity_event_by(lp, event, at, source);
+    }
+
+    /// `Entity.removePassenger` and the end of `Entity.removeVehicle` for `rider`, off `vehicle` now.
+    pub(in crate::game) fn left_vehicle(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        rider: ServerOccupant,
+        vehicle: ServerOccupant,
+    ) {
+        if let ServerOccupant::Entity(key) = rider {
+            if let Some((mut row, _)) = self.edit_server(lp).turn_view(key) {
+                row.set_boarding_cooldown(super::boat_passengers::BOARDING_COOLDOWN);
+            }
+            let removal = lp.common.lv.store.base(key).and_then(|base| base.removal());
+            if removal.is_some_and(|reason| !reason.should_destroy()) {
+                return;
+            }
+        }
+        self.post_ride_event(lp, "minecraft:entity_dismount", rider, vehicle);
+    }
+
     /// The command target of a player body: the acting player, or a guest by connection.
     fn riding_player_target(
         &self,
@@ -214,7 +275,8 @@ impl crate::game::ServerGame<'_> {
                 };
                 Some(self.mount_dismount(lp, (mount, mount_base), &rider))
             } else {
-                self.cart_dismount_mob(lp, vehicle_id, rider.mob)
+                let rider = Rider::mob(rider.mob, rider_yaw);
+                self.cart_dismount(lp, vehicle_id, &rider).map(|d| d.0)
             }
         } else if let Some((mount, mount_base)) = vehicle {
             match self.native_entity_target(lp, passenger)? {
@@ -235,8 +297,8 @@ impl crate::game::ServerGame<'_> {
                         guest.body.body.motion()?,
                     ))
                 }
-                Target::Stand(id) => {
-                    Some(self.mount_dismount(lp, (mount, mount_base), &self.stand_rider(lp, id)?))
+                Target::Stand(id) | Target::Dragon(id) => {
+                    Some(self.mount_dismount(lp, (mount, mount_base), &self.body_rider(lp, id)?))
                 }
                 _ => None,
             }
@@ -248,9 +310,7 @@ impl crate::game::ServerGame<'_> {
             return Some([at.x, at.y, at.z]);
         }
         let vehicle = self.riding_wire_ref(lp, vehicle_id)?;
-        let [x, _, z] = self.entity_position(lp, vehicle)?;
-        let [_, [_, top, _]] = self.entity_bounding_box(lp, vehicle)?;
-        Some([x, top, z])
+        Some(self.top_of_entity(lp, vehicle)?.components())
     }
 
     /// A live portal root carries a direct or indirect mount through the riding graph.
@@ -355,7 +415,7 @@ impl crate::game::ServerGame<'_> {
         let id = vehicle.id().get();
         let at = match self.native_entity_target(lp, passenger.entity())? {
             Target::Mob(rider) => self.mob_dismount_point(lp, id, rider),
-            Target::Stand(rider) => self.stand_dismount_point(lp, id, rider),
+            Target::Stand(rider) | Target::Dragon(rider) => self.body_dismount_point(lp, id, rider),
             Target::Player => {
                 self.player_dismount_point(lp, id, lp.common.pl.yaw, lp.common.pl.player.as_ref()?)
             }
@@ -368,9 +428,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(at) = at {
             return Some([at.x, at.y, at.z]);
         }
-        let [x, _, z] = self.entity_position(lp, vehicle)?;
-        let [_, [_, top, _]] = self.entity_bounding_box(lp, vehicle)?;
-        Some([x, top, z])
+        Some(self.top_of_entity(lp, vehicle)?.components())
     }
     /// A lead's live holder as a handle: `None` when it is out of reach.
     pub(in crate::game::server_side) fn native_leash_holder(
@@ -589,7 +647,7 @@ impl crate::game::ServerGame<'_> {
         Ok(())
     }
 
-    /// What the rider's own side does once the store seats it: a player's view and advancement, a mob's place on its seat and its lead.
+    /// What the rider's own side does once the store seats it: a player's view, a mob's place on its seat and its lead.
     fn seated_rider(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -615,7 +673,6 @@ impl crate::game::ServerGame<'_> {
                     lp.common.pl.mount.jump_ticks = 0;
                     lp.common.pl.mount.jump_scale = 0.0;
                 }
-                self.trigger_player(lp, "minecraft:started_riding");
                 self.mounted_player(lp, vehicle_id);
             }
             Target::Mob(id) => {
@@ -688,18 +745,7 @@ impl crate::game::ServerGame<'_> {
         if !force {
             let cannot_ride = match rider {
                 Target::Player => self.server_acting_sneak(lp),
-                Target::Mob(_) => rider_at
-                    .entity_key()
-                    .and_then(|key| lp.common.lv.bodies.mobs.get(key))
-                    .is_none_or(|mob| {
-                        mob.extra.boarding_cooldown > 0
-                            || matches!(mob.species(), Species::Warden | Species::Wither)
-                    }),
-                Target::General(_) => rider_at
-                    .entity_key()
-                    .and_then(|key| lp.common.lv.bodies.general.get(key))
-                    .is_some_and(|row| row.boarding_cooldown > 0),
-                _ => false,
+                _ => !VanillaRidePolicy.can_ride(&lp.common.lv.store.view(), rider_at, vehicle_at),
             };
             if cannot_ride {
                 return Err(R::CannotRide);
@@ -756,60 +802,145 @@ impl crate::game::ServerGame<'_> {
                 else {
                     return false;
                 };
-                self.dismount_entity(lp, id, vehicle);
+                self.dismount_entity(lp, id, vehicle, RideExit::Vehicle);
             }
         }
         lp.common.lv.store.riding().vehicle_of(rider).is_none()
     }
 
-    /// An armor stand's box as the search of a dismount reads it: standing is its only pose.
-    fn stand_rider(&self, lp: &crate::game::server_side::ServerTurn, id: u32) -> Option<Rider> {
+    /// A living entity that is neither a player nor a mob, as a dismount search reads it: standing is its only pose.
+    fn body_rider(&self, lp: &crate::game::server_side::ServerTurn, id: u32) -> Option<Rider> {
         let key = self.riding_wire_key(lp, id)?;
-        let stand = lp.common.lv.bodies.armor_stands.get(key)?;
-        let vanilla = stand.default_dimensions();
-        let [width, height, eye_height] = stand
-            .size_answer
-            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
-            .unwrap_or(vanilla);
-        let yaw = lp.common.lv.store.base(key)?.yaw;
-        Some(Rider::standing([width, height], eye_height, yaw))
+        let base = lp.common.lv.store.base(key)?;
+        let [width, height, eye_height] =
+            if let Some(stand) = lp.common.lv.bodies.armor_stands.get(key) {
+                let vanilla = stand.default_dimensions();
+                stand
+                    .size_answer
+                    .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
+                    .unwrap_or(vanilla)
+            } else if lp.common.lv.bodies.dragons.contains(key) {
+                // `EntityTypes.ENDER_DRAGON`: 16 by 8, its eyes at the default 0.85 of that.
+                [16.0, 8.0, 6.8]
+            } else {
+                return None;
+            };
+        Some(Rider::standing([width, height], eye_height, base.yaw))
     }
 
-    /// Where `vehicle` lets the armor stand `rider` off; none for one with no rule but `Entity`'s.
-    fn stand_dismount_point(
+    /// Where `vehicle` lets the `body_rider` of wire id `rider` off; none for one with no rule but `Entity`'s.
+    fn body_dismount_point(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         vehicle: u32,
         rider: u32,
     ) -> Option<Vec3> {
-        let stand = self.stand_rider(lp, rider)?;
+        let rider = self.body_rider(lp, rider)?;
         let key = self.riding_wire_key(lp, vehicle)?;
         if lp.common.lv.bodies.boats.contains(key) {
-            return Some(self.boat_dismount(lp, key, &stand).0);
+            return Some(self.boat_dismount(lp, key, &rider).0);
         }
         if let Some((_, mount, base)) = self.mob_and_base(lp, vehicle) {
-            return Some(self.mount_dismount(lp, (mount, base), &stand));
+            return Some(self.mount_dismount(lp, (mount, base), &rider));
         }
-        self.stand_cart_dismount(lp, vehicle, [stand.width, stand.poses[0].1.height])
+        Some(self.cart_dismount(lp, vehicle, &rider)?.0)
     }
 
-    /// `stopRiding` for a rider that is neither a player nor a mob: `LivingEntity.dismountVehicle`
-    /// sets an armor stand down, any other entity stays where it sat.
+    /// `LivingEntity.dismountVehicle` for a rider that is no player, off `vehicle` now: one that is not living stays where it sat.
+    pub(in crate::game) fn dismount_vehicle(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        rider: ServerOccupant,
+        vehicle: ServerOccupant,
+        exit: RideExit<'_>,
+    ) {
+        let Some(key) = rider.entity_key() else {
+            return;
+        };
+        let Some(base) = lp.common.lv.store.base(key) else {
+            return;
+        };
+        let (id, position) = (base.id.get(), base.position());
+        let mob = lp.common.lv.bodies.mobs.get(key);
+        let Some(body) = mob
+            .map(|m| Rider::mob(m, base.yaw))
+            .or_else(|| self.body_rider(lp, id))
+        else {
+            return;
+        };
+        let is_mob = mob.is_some();
+        let vehicle_id = self.occupant_wire(lp, vehicle);
+        let free_y = match exit {
+            RideExit::Own => return,
+            RideExit::Removed(y) => Some(y),
+            RideExit::Vehicle | RideExit::Cart(_) => self.portal_vehicle_y(lp, vehicle),
+        };
+        let at = if let Some(y) = free_y {
+            let [width, height] = body.standing_size();
+            Some(self.common.removed_vehicle_dismount_point(
+                &lp.common,
+                position,
+                width.into(),
+                height.into(),
+                y,
+            ))
+        } else if let RideExit::Cart(cart) = exit {
+            vehicle
+                .entity_key()
+                .and_then(|key| lp.common.lv.store.base(key))
+                .map(|base| self.cart_dismount_from(lp, (cart, base), &body).0)
+        } else {
+            vehicle_id
+                .and_then(|vehicle| {
+                    if is_mob {
+                        self.mob_dismount_point(lp, vehicle, id)
+                    } else {
+                        self.body_dismount_point(lp, vehicle, id)
+                    }
+                })
+                .or_else(|| {
+                    let vehicle = self.riding_entity_ref(lp, vehicle)?;
+                    self.top_of_entity(lp, vehicle)
+                })
+        };
+        let Some(at) = at else {
+            return;
+        };
+        self.snap_entity(lp, key, at);
+        self.teleport_passengers(lp, rider);
+    }
+
+    /// The height of `vehicle` when its block is in `#minecraft:portals`, where `dismountVehicle` treats it as removed.
+    fn portal_vehicle_y(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        vehicle: ServerOccupant,
+    ) -> Option<f64> {
+        let vehicle = self.riding_entity_ref(lp, vehicle)?;
+        let at = self.entity_position(lp, vehicle)?;
+        let block = self.block_name(lp, at.map(|n| n.floor() as i32));
+        self.named_block_in_tag("minecraft:portals", &block)
+            .then_some(at[1])
+    }
+
+    /// `Entity.getDismountLocationForPassenger`: the middle of the top of the vehicle's box.
+    fn top_of_entity(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        vehicle: EntityRef,
+    ) -> Option<Vec3> {
+        let [x, _, z] = self.entity_position(lp, vehicle)?;
+        let [_, [_, top, _]] = self.entity_bounding_box(lp, vehicle)?;
+        Some(Vec3::new(x, top, z))
+    }
+
+    /// `stopRiding` for a rider that is neither a player nor a mob, off `vehicle`.
     pub(in crate::game::server_side) fn dismount_entity(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         id: u32,
         vehicle: u32,
-    ) {
-        self.dismount_entity_at(lp, id, vehicle, None);
-    }
-
-    fn dismount_entity_at(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        id: u32,
-        vehicle: u32,
-        removed_y: Option<f64>,
+        exit: RideExit<'_>,
     ) {
         let (Some(rider), Some(vehicle_at)) =
             (self.level_actor(lp, id), self.level_occupant(lp, vehicle))
@@ -819,52 +950,9 @@ impl crate::game::ServerGame<'_> {
         let Some(rider_at) = self.level_occupant(lp, id) else {
             return;
         };
-        if lp.common.lv.store.riding().vehicle_of(rider_at) != Some(vehicle_at)
-            || !matches!(self.stop_riding_actor(lp, rider, false), Ok(true))
-        {
-            return;
+        if lp.common.lv.store.riding().vehicle_of(rider_at) == Some(vehicle_at) {
+            let _ = self.stop_riding_to(lp, rider, false, exit);
         }
-        let Some(stand) = self.riding_entity_ref(lp, rider_at) else {
-            return;
-        };
-        let Some(body) = self.stand_rider(lp, id) else {
-            return;
-        };
-        let (width, height) = (body.width, body.poses[0].1.height);
-        // `dismountVehicle` also searches around the rider's own feet when the mount is in a portal.
-        let free_y = removed_y.or_else(|| {
-            let vehicle = self.riding_entity_ref(lp, vehicle_at)?;
-            let at = self.entity_position(lp, vehicle)?;
-            let block = self.block_name(lp, at.map(|n| n.floor() as i32));
-            self.named_block_in_tag("minecraft:portals", &block)
-                .then_some(at[1])
-        });
-        let point = if let Some(y) = free_y {
-            let Some(base) = rider_at
-                .entity_key()
-                .and_then(|k| lp.common.lv.store.base(k))
-            else {
-                return;
-            };
-            self.common
-                .removed_vehicle_dismount_point(
-                    &lp.common,
-                    base.position(),
-                    width.into(),
-                    height.into(),
-                    y,
-                )
-                .components()
-        } else {
-            let Some(point) = self
-                .riding_entity_ref(lp, vehicle_at)
-                .and_then(|v| self.entity_dismount_location(lp, v, LivingRef::new(stand)))
-            else {
-                return;
-            };
-            point
-        };
-        let _ = self.entity_set_pos(lp, stand, point);
     }
 
     /// `Entity.setRemoved`: stop each direct passenger in list order, not
@@ -904,7 +992,7 @@ impl crate::game::ServerGame<'_> {
                     };
                     match self.riding_family(lp, rider) {
                         Some(Family::Mob) => self.dismount_mob_from_removed_vehicle(lp, id, y),
-                        _ => self.dismount_entity_at(lp, id, vehicle, Some(y)),
+                        _ => self.dismount_entity(lp, id, vehicle, RideExit::Removed(y)),
                     }
                 }
             }
@@ -935,7 +1023,7 @@ impl crate::game::ServerGame<'_> {
             .filter_map(|&rider| self.occupant_wire(lp, rider))
             .collect();
         for rider in riders {
-            self.dismount_entity(lp, rider, vehicle);
+            self.dismount_entity(lp, rider, vehicle, RideExit::Vehicle);
         }
     }
 
@@ -1537,6 +1625,11 @@ pub mod tests {
                         Target::Boat(44),
                         true
                     ));
+                    // `canRide` is asked before the room, and the two dismounts left it a cooldown.
+                    let key = game.riding_wire_key(lp, 40).unwrap();
+                    let mut edit = game.edit_server(lp);
+                    edit.turn_view(key).unwrap().0.set_boarding_cooldown(0);
+                    drop(edit);
                     events.lock().unwrap().clear();
                     for id in [41, 44] {
                         let vehicle = game.riding_wire_ref(lp, id).unwrap();
@@ -2950,7 +3043,12 @@ pub mod tests {
                 for id in [30, 31, 32] {
                     add_mob(game, lp, id, "minecraft:pig", Vec3::ZERO);
                 }
-                mob_mut(game, lp, 30).extra.boarding_cooldown = 10;
+                let pig = game.riding_wire_key(lp, 30).unwrap();
+                game.edit_server(lp)
+                    .turn_view(pig)
+                    .unwrap()
+                    .0
+                    .set_boarding_cooldown(10);
                 assert!(!game.start_riding_target(lp, Target::Mob(30), Target::Mob(31), false));
                 assert!(game.start_riding_target(lp, Target::Mob(30), Target::Mob(31), true));
                 assert!(!game.start_riding_target(lp, Target::Mob(30), Target::Mob(31), true));
@@ -2962,7 +3060,7 @@ pub mod tests {
                 assert_eq!(vehicle_wire(game, lp, 32), Some(31));
                 game.dismount_mob(lp, 30);
                 assert_eq!(vehicle_wire(game, lp, 30), None);
-                assert_eq!(mob_mut(game, lp, 30).extra.boarding_cooldown, 60);
+                assert_eq!(lp.common.lv.store.base(pig).unwrap().boarding_cooldown, 60);
                 assert!(!game.start_riding_target(lp, Target::Mob(30), Target::Mob(32), false));
                 assert!(game.start_riding_target(lp, Target::Mob(30), Target::Mob(32), true));
                 assert_eq!(vehicle_wire(game, lp, 30), Some(32));

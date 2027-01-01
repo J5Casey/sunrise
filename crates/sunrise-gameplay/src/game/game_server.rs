@@ -407,29 +407,8 @@ impl crate::game::ServerGame<'_> {
                 }
                 // InfestedBlock.spawnAfterBreak: its silverfish comes out unless the
                 // tool has silk touch (#prevents_infested_spawns) or blocks don't drop.
-                if facts.name.starts_with("minecraft:infested_")
-                    && !silk
-                    && !canceled
-                    && self
-                        .common
-                        .ui
-                        .rules
-                        .bool_at(sunrise_game_data::gamerules::vanilla::BLOCK_DROPS)
-                {
-                    let at = [
-                        f64::from(pos[0]) + 0.5,
-                        f64::from(pos[1]),
-                        f64::from(pos[2]) + 0.5,
-                    ];
-                    if let Some(id) = self.spawn_mob(
-                        lp,
-                        "minecraft:silverfish",
-                        at,
-                        false,
-                        sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
-                    ) {
-                        self.mob_poof(lp, id);
-                    }
+                if facts.name.starts_with("minecraft:infested_") && !silk && !canceled {
+                    self.spawn_infestation(lp, pos);
                 }
                 // TurtleEggBlock.playerDestroy: after the drops, one egg of a
                 // mined stack is taken and the rest stay.
@@ -1288,10 +1267,31 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let id = self.take_entity_id();
+        let made = sunrise_sim::save::Constructed::fresh();
+        self.add_falling_block_entity(
+            lp,
+            (id, made),
+            state,
+            (position, velocity),
+            drop_item,
+            damage,
+        )
+    }
+
+    /// `Level.addFreshEntity` of a falling block constructed as `(id, made)`.
+    fn add_falling_block_entity(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        (id, made): (u32, sunrise_sim::save::Constructed),
+        state: BlockStateId,
+        (position, velocity): (Vec3, Vec3),
+        drop_item: bool,
+        damage: sunrise_sim::falling_block::Damage,
+    ) -> Option<u32> {
         let mut base = sunrise_sim::store::base::EntityBase::new(
             mod_api::EntityId::new(id)?,
             mod_api::__private::entity_types::FALLING_BLOCK,
-            sunrise_sim::save::random_uuid(),
+            made.uuid,
             position,
             sunrise_sim::store::base::DEFAULT_MAX_AIR,
         );
@@ -1316,7 +1316,8 @@ impl crate::game::ServerGame<'_> {
             saved: None,
             portal: Default::default(),
         };
-        let key = self.admit_new_falling(lp, base, sunrise_sim::store::cold::ColdBase::new(), body);
+        let cold = sunrise_sim::store::cold::ColdBase::with_random(made.random);
+        let key = self.admit_new_falling(lp, base, cold, body);
         if !self.announce_fresh_join(lp, key, id) {
             return None;
         }
@@ -1434,6 +1435,7 @@ impl crate::game::ServerGame<'_> {
                     pos,
                     state,
                     hurt_per_distance,
+                    entity,
                 } => {
                     let mut damage = sunrise_sim::falling_block::Damage::falling(
                         &self.common.res.facts().get(state).name,
@@ -1447,7 +1449,19 @@ impl crate::game::ServerGame<'_> {
                         f64::from(pos.y),
                         f64::from(pos.z) + 0.5,
                     );
-                    let _ = self.spawn_falling_block_entity(lp, state, p, Vec3::ZERO, true, damage);
+                    let _ = match entity {
+                        Some(new) => self.add_falling_block_entity(
+                            lp,
+                            (new.id, constructed(new)),
+                            state,
+                            (p, Vec3::ZERO),
+                            true,
+                            damage,
+                        ),
+                        None => {
+                            self.spawn_falling_block_entity(lp, state, p, Vec3::ZERO, true, damage)
+                        }
+                    };
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
                     PlayerEffect::OpenMenu => {
@@ -1641,6 +1655,7 @@ impl crate::game::ServerGame<'_> {
                 LevelEvent::PushEntitiesUp { pos, old, new } => {
                     self.push_entities_up(lp, pos, old, new, |_, _lp| true);
                 }
+                LevelEvent::ChunksLoaded => self.native_chunks_loaded(lp),
                 LevelEvent::GrowTree { .. }
                 | LevelEvent::PlaceFeature { .. }
                 | LevelEvent::BlockEvent { .. } => {}
@@ -3166,6 +3181,14 @@ pub(in crate::game) fn removes_block_entity_live(
             || world.block_entities.get(&(x, y, z)).is_some())
 }
 
+/// The own random and UUID of an entity a level constructed.
+fn constructed(new: sunrise_world::level::NewEntity) -> sunrise_sim::save::Constructed {
+    sunrise_sim::save::Constructed {
+        random: sunrise_core::random::EntityRandom::own(new.random.into()),
+        uuid: new.uuid,
+    }
+}
+
 /// Which snapshot inputs [`crate::game::ServerGame::with_level_access_mode`] populates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::game) enum LevelAccessMode {
@@ -3397,6 +3420,8 @@ impl crate::game::ServerGame<'_> {
             let items = server_world_items!(self);
             let tag_items = tags_ready.then_some(items);
             let level_dim = lp.common.lv.dim();
+            let side = server_game_side!(lp; self; level_dim);
+            let biome_zoom = lp.lv.streaming.biome_zoom;
             let day_time = self.common.day_time(&lp.common.lv);
             let native_player_incarnation = self
                 .server_acting_body(lp)
@@ -3431,6 +3456,13 @@ impl crate::game::ServerGame<'_> {
                 trigger_hooks: &scratch.trigger_hooks,
                 trigger_extras: &scratch.trigger_extras,
                 world: &mut lp.common.lv.world,
+                chunk_loader: Some(
+                    sunrise_gameplay_common::game::chunk_tick_registry::LevelChunkLoader {
+                        streaming: &mut lp.lv.streaming,
+                        membership: &mut lp.lv.tick_chunks,
+                        light: &self.common.pack.chunk_context.light,
+                    },
+                ),
                 facts: self.common.res.facts(),
                 tables: native_block_tables::BlockTables::new(&self.common.res, &self.common.pack)
                     .with_side_tables(
@@ -3468,7 +3500,7 @@ impl crate::game::ServerGame<'_> {
                         .map(|t| &*t.data_maps.biome_keys)
                 })
                 .flatten(),
-                biome_zoom: lp.lv.streaming.biome_zoom,
+                biome_zoom,
                 seed: self.common.level.seed,
                 behaviours: self.common.res.behaviours(),
                 items,
@@ -3490,6 +3522,8 @@ impl crate::game::ServerGame<'_> {
                 rand_sequences: &mut self.server.rand_sequences,
                 pending: &mut self.common.pending,
                 spill: &mut self.server.spill.0,
+                entity_ids: (!super::lan_entities::entity_ids_spent(self.server.next_entity))
+                    .then_some(&mut self.server.next_entity),
                 tickets: lp.lv.chunk_ticking.tickets.levels(),
                 random_tick_sections: &mut lp.lv.chunk_ticking.random_tick_sections,
                 lid_openers: &mut lp.lv.lid_openers,
@@ -3505,7 +3539,7 @@ impl crate::game::ServerGame<'_> {
                 debug: self.server.world_debug,
                 native_sounds: &mut self.server.pending_native_sounds,
                 loop_context: &self.common.loop_context,
-                side: server_game_side!(lp; self; level_dim),
+                side,
                 native_particles: &mut self.server.pending_particles,
                 sound_seeds: self.server.lan.as_ref().map(|host| &host.hub),
                 drop_tool: None,

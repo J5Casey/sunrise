@@ -215,19 +215,22 @@ impl LevelJournal {
         self.mob_lengths.entry(id).or_insert(len);
     }
 
-    /// Keeps a resolved equipment row at its first write; `mob_gear` is absent for a stand.
+    /// Keeps a resolved equipment row at its first write; `mob` (its gear overlay,
+    /// drop chances and persistence flag) is absent for a stand.
     pub fn keep_equipment(
         &mut self,
         id: u32,
         equipment: &Equipment,
-        mob_gear: Option<&Option<Box<Gear>>>,
+        mob: Option<(&Option<Box<Gear>>, &Option<Box<[f32; 8]>>, bool)>,
     ) {
         self.equipment.entry(id).or_insert_with(|| {
             let slots = Box::new(equipment.clone());
-            match mob_gear {
-                Some(gear) => KeptEquipment::Mob {
+            match mob {
+                Some((gear, drop_chances, persistent)) => KeptEquipment::Mob {
                     slots,
                     gear: gear.clone(),
+                    drop_chances: drop_chances.clone(),
+                    persistent,
                 },
                 None => KeptEquipment::Stand(slots),
             }
@@ -734,8 +737,10 @@ pub enum After {
         sunrise_level::block_edit::BulkPublication,
         Vec<super::super::block_edits_common::Tracked>,
         Vec<sunrise_level::world::WatchedWrite>,
-        Vec<[i32; 3]>,
+        Vec<([i32; 3], BlockStateId)>,
         StrictBlockSteps,
+        /// The log's lines for the block entities it found mismatched.
+        Vec<String>,
     ),
     /// An explicit connection group or appearance write, published in order with block writes.
     ConnectionCell(Pos, CellEdit),

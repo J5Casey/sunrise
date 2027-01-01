@@ -193,10 +193,7 @@ impl ServerGame<'_> {
             ..self.entity_event_context(lp, id, None)
         };
         self.shulker_bullet_hurt(lp, at, silent);
-        self.unseat_passengers(lp, key);
-        let mut edit = self.edit_server(lp);
-        edit.remove(key, sunrise_sim::store::base::RemovalReason::Discarded);
-        drop(edit);
+        self.set_removed(lp, key, sunrise_sim::store::base::RemovalReason::Discarded);
         let p = lp.common.lv.bodies.projectiles.remove(key);
         self.post_game_event(lp, "minecraft:entity_damage", at, ctx);
         p

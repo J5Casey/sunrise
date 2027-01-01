@@ -27,7 +27,6 @@ impl crate::game::ServerGame<'_> {
         play.server.potion_enchant_modifiers = Default::default();
         play.server.sculk_steps = Default::default();
         play.server.sculk_last_health = Default::default();
-        play.server.sculk_mount = Default::default();
         play.server.score_recorded = Default::default();
         play.server.combat.0 = Default::default();
         Some(())
