@@ -65,6 +65,9 @@ pub mod ahead;
 pub(in crate::game) mod allays;
 #[path = "modding/api_values_server.rs"]
 pub(in crate::game) mod api_values_server;
+#[cfg(test)]
+#[path = "entities/armor_stand_placement_tests.rs"]
+mod armor_stand_placement_tests;
 #[path = "entities/armor_stands.rs"]
 pub(in crate::game) mod armor_stands;
 #[path = "modding/attachment_index/mod.rs"]
@@ -95,6 +98,9 @@ pub mod boats;
 pub(in crate::game) mod books_server;
 #[path = "interface/bossbars.rs"]
 pub mod bossbars;
+#[cfg(test)]
+#[path = "modding/brewing_recipe_kind_tests.rs"]
+mod brewing_recipe_kind_tests;
 #[path = "blocks/brewing_remainder.rs"]
 pub(in crate::game) mod brewing_remainder;
 #[path = "items/bucket_empty.rs"]
@@ -426,6 +432,9 @@ pub mod ride_transitions;
 #[cfg(test)]
 #[path = "modding/shared_component_tests.rs"]
 mod shared_component_tests;
+#[cfg(test)]
+#[path = "modding/smithing_recipe_kind_tests.rs"]
+mod smithing_recipe_kind_tests;
 
 #[path = "modding/native_hanging.rs"]
 pub(in crate::game) mod native_hanging;

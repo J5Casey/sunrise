@@ -33,7 +33,8 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
-use sunrise_core::geometry::{Aabb, Axis, ShapeOp, Vec3, VoxelShape};
+use sunrise_core::geometry::{Aabb, Axis, Direction, ShapeOp, Vec3, VoxelShape};
+use sunrise_core::registry_aliases::{AliasRegistry, RegistryAlias};
 use sunrise_core::{
     nbt,
     nbt::{Compound, JavaString, Limits, Tag},
@@ -49,7 +50,10 @@ use sunrise_mod_package::manifest::{
 use sunrise_world::{
     block_collision::ScaffoldingCollision,
     block_properties::BlockDefinitionProperties,
+    block_support::sturdy_bits,
+    dynamic_support::scaffolding_stable_shape,
     fluid::{FluidKind, FluidState},
+    level::data::state_flags,
     worldgen::additions::{self, Addition},
 };
 
@@ -166,14 +170,16 @@ include!("mod_content/content.rs");
 /// Content entity rows preserve template numbers and carry sound selections.
 mod entity_sounds;
 mod light_rows;
+mod supplier_rows;
 use entity_sounds::mod_entity_row;
 
 include!("mod_content/plan.rs");
 
 /// The JSON and NBT tables rewritten for new blocks and items.
-const JSON_TABLES: [&str; 16] = [
+const JSON_TABLES: [&str; 17] = [
     "facts.json",
     "entity-types.json",
+    "attributes.json",
     "creative-inventory.json",
     "registries.json",
     "gameplay-facts.json",
@@ -814,6 +820,14 @@ impl Known {
             items.extend(o.into_iter().map(|(k, _)| k));
         }
         items.extend(plan.items.iter().map(|i| i.rename.to.clone())); // ORDER-FREE: plan's Vec, set insert
+        // A tag may name an alias: the tag loader resolves it to its entry.
+        for alias in plan.aliases {
+            match alias.registry {
+                AliasRegistry::Block => blocks.insert(alias.from.clone()),
+                AliasRegistry::Item => items.insert(alias.from.clone()),
+                AliasRegistry::BlockEntityType => false,
+            };
+        }
         let keys = |name: &str| -> Result<std::collections::BTreeSet<String>> {
             Ok(match base.join(name).exists() {
                 true => match read_json(&base.join(name))? {
@@ -960,19 +974,20 @@ fn tables(base: &Path, plan: &Plan, overlay: &Overlay<'_>, jobs: &[(&str, u64)])
                 .map_err(|e| format!("{name}: {e}"))?;
             plan.nbt(&mut named.tag);
             if name == "cached-collision.nbt" || name == "worldgen/blocks/cached-collision.nbt" {
-                plan.declared_shapes(&mut named.tag, true)?;
-                plan.published_states(&mut named.tag)?;
+                plan.declared_shapes(&mut named.tag, ShapeTable::Collision)?;
+                plan.published_states(&mut named.tag, ShapeTable::Collision)?;
                 plan.scaffolding_states(&mut named.tag)?;
             } else if name == "worldgen/blocks/cached-support.nbt" {
-                plan.published_states(&mut named.tag)?;
+                plan.declared_shapes(&mut named.tag, ShapeTable::Support)?;
+                plan.published_states(&mut named.tag, ShapeTable::Support)?;
             } else if name == "occlusion.nbt" {
-                plan.declared_shapes(&mut named.tag, false)?;
+                plan.declared_shapes(&mut named.tag, ShapeTable::Occlusion)?;
             } else if name == "worldgen/blocks/block-properties.nbt" {
                 let occlusion = named
                     .tag
                     .get_mut("occlusion")
                     .ok_or("block properties have no occlusion")?;
-                plan.declared_shapes(occlusion, false)?;
+                plan.declared_shapes(occlusion, ShapeTable::Occlusion)?;
             }
             nbt::write_named(&named, Limits::tables()).map_err(|e| format!("{name}: {e}"))?
         };
@@ -1484,6 +1499,10 @@ fn stamp(
         serde_json::to_string(inventory)?,
     ];
     parts.push(exe);
+    let aliases = mod_api::__private::registry_alias_declarations();
+    if !aliases.is_empty() {
+        parts.push(format!("aliases {aliases:?}"));
+    }
     // The root links into the base: where it really is, not how this folder reaches it.
     let base = real_base(base)?;
     parts.push(

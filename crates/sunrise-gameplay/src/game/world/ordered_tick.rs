@@ -456,7 +456,11 @@ impl crate::game::ServerGame<'_> {
 
     /// `rideTick`'s end: the vehicle positions the passenger it just ticked.
     fn ride_tick_leave(&mut self, lp: Lp<'_>, vehicle: ServerOccupant, at: ServerOccupant) {
+        let from = self.rider_position(lp, at);
         self.position_passenger(lp, vehicle, at);
+        if let Some(from) = from {
+            self.riding_stats(lp, at, from);
+        }
         self.turn_boat_mob(lp, vehicle, at);
     }
 
@@ -520,7 +524,12 @@ impl crate::game::ServerGame<'_> {
 
     /// Each of the 25 families' own tick, run inside a turn after `baseTick`.
     fn tick_entity_body(&mut self, lp: Lp<'_>, key: EntityKey, family: Family) -> Result<()> {
+        let from = (lp.common.lv.store.base(key)).map(|base| base.position());
         let result = self.run_entity_body(lp, key, family);
+        let result = match from {
+            Some(from) => result.and(self.tilt_dripleaves_under(lp, key, family, from, false)),
+            None => result,
+        };
         let item_update_heard = family == Family::Item
             && mod_api::__private::has_part_hook(mod_api::HookId::OnEntityItemUpdate);
         self.server

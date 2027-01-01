@@ -26,6 +26,7 @@ use sunrise_level::containers::BlockEntity;
 use sunrise_mod_package::content::MinecartPlacement;
 use sunrise_sim::minecart_types::{MinecartType, minecart_type, minecart_types};
 pub use sunrise_sim::mobs::{Species, riders};
+use sunrise_sim::pose::Dimensions;
 use sunrise_sim::store::key::EntityKey;
 pub use sunrise_world::registry::BlockStateId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -365,16 +366,31 @@ pub fn push_along(push: Vec3, movement: Vec3) -> Vec3 {
         push
     }
 }
-/// `Entity.positionRider` for a player in a minecart: the cart's passenger attachment added to the
-/// cart's place first (`getPassengerRidingPosition`), then `Avatar.DEFAULT_VEHICLE_ATTACHMENT`
-/// taken off, in that order, so the seat rounds as vanilla's does.
-pub fn player_cart_seat(cart: Vec3) -> Vec3 {
-    player_cart_seat_scaled(cart, 1.0)
+/// Who sits in a cart: its species when it is a mob, its place among the passengers, and its own
+/// vehicle attachment.
+#[derive(Clone, Copy, Debug)]
+pub struct CartRider {
+    pub species: Option<Species>,
+    pub seat: usize,
+    pub vehicle_attachment: f64,
 }
-/// `player_cart_seat` for a player of `minecraft:scale` `scale`: its vehicle attachment scales with it.
-pub fn player_cart_seat_scaled(cart: Vec3, scale: f64) -> Vec3 {
-    let at = cart_seat(cart, PASSENGER_Y);
-    Vec3::new(at.x, at.y - 0.6 * scale, at.z)
+impl CartRider {
+    /// A player of `minecraft:scale` `scale`.
+    pub fn player(seat: usize, scale: f32) -> Self {
+        Self {
+            species: None,
+            seat,
+            vehicle_attachment: Dimensions::avatar_vehicle_attachment(scale),
+        }
+    }
+    /// An entity that is not living: `EntityAttachment.VEHICLE` falls back to its feet.
+    pub fn general(seat: usize) -> Self {
+        Self {
+            species: None,
+            seat,
+            vehicle_attachment: 0.0,
+        }
+    }
 }
 /// The placeholder container key under which an open cart's items live.
 pub const CART_KEY_Y: i32 = sunrise_sim::lan::menu::VEHICLE_KEY_Y;
@@ -413,15 +429,12 @@ pub fn can_ride_cart(species: Species, boarding_cooldown: i32) -> bool {
     boarding_cooldown <= 0 && !matches!(species, Species::Warden | Species::Wither)
 }
 
-/// `Entity.positionRider` on an `AbstractMinecart`: the seat offset
-/// (`cart_seat_offset`) above the cart.
-pub fn cart_seat(cart: Vec3, seat_offset: f64) -> Vec3 {
-    Vec3::new(cart.x, cart.y + seat_offset, cart.z)
-}
-
-/// A general rider's seat on a cart: the cart's passenger attachment with no vehicle attachment of its own.
-pub fn cart_general_seat(cart: Vec3) -> Vec3 {
-    cart_seat(cart, PASSENGER_Y)
+/// `Entity.positionRider` on an `AbstractMinecart` at `at`, facing `yaw`: the cart's passenger
+/// attachment added to its place first (`getPassengerRidingPosition`), then the rider's own vehicle
+/// attachment taken off, in that order, so the seat rounds as vanilla's does.
+pub fn cart_seat(cart: &Minecart, at: Vec3, yaw: f32, rider: CartRider) -> Vec3 {
+    let attachment = cart_attachment(cart.custom_type, rider.species, rider.seat);
+    riders::seat(attachment, rider.vehicle_attachment, at, yaw)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -558,6 +571,12 @@ impl Minecart {
             .as_ref()
             .map(|text| sunrise_game_data::scoreboard::component_tag(&text.component_view()));
     }
+    /// Records immersion and reports a splash when a cart enters water after its first tick.
+    pub fn update_water_contact(&mut self, water_height: f64, first_tick: bool) -> bool {
+        let was_in_water = std::mem::replace(&mut self.in_water, water_height > 0.0);
+        self.in_water && !was_in_water && !first_tick
+    }
+
     /// `Entity.onGround`.
     pub fn on_ground(&self) -> bool {
         self.ground.on_ground
@@ -1336,3 +1355,14 @@ pub trait CartDismountGameExt<'g>: crate::game::SideGame<'g> {
     }
 }
 impl<'g, G: crate::game::SideGame<'g>> CartDismountGameExt<'g> for G {}
+
+#[cfg(test)]
+#[test]
+fn minecart_splashes_only_on_water_entry_after_its_first_tick() {
+    let mut cart = Minecart::new(CartKind::Rideable, Vec3::ZERO);
+    assert!(!cart.update_water_contact(0.5, true));
+    assert!(!cart.update_water_contact(0.5, false));
+    assert!(!cart.update_water_contact(0.0, false));
+    assert!(cart.update_water_contact(0.5, false));
+    assert!(!cart.update_water_contact(0.5, false));
+}
