@@ -428,3 +428,59 @@ fn a_player_leaves_a_cart_onto_a_slab_and_crawls_out_of_a_low_tunnel() {
         });
     });
 }
+
+/// Seats what rides `vehicle`, as its passengers' `rideTick` does.
+fn ride_tick(game: &mut ServerGame<'_>, lp: &mut ServerTurn, vehicle: Target) {
+    let key = entity_key(lp, vehicle.entity_id().unwrap()).unwrap();
+    game.server_position_riders(lp, ServerOccupant::Entity(key));
+}
+
+/// `Entity.startRiding` calls `stopRiding` first: the rider waits for its first `rideTick` where the old vehicle set it down.
+#[test]
+#[ignore = "daily"]
+fn a_mob_that_switches_vehicles_waits_beside_the_old_one() {
+    floor(|game, lp| {
+        let pig = summon(game, lp, "pig", "", AT);
+        let boat = summon(game, lp, "oak_boat", "", [4.5, 64.0, 4.5]);
+        let zombie = summon(game, lp, "zombie", "IsBaby:0b", [2.5, 64.0, 2.5]);
+        mount(game, lp, zombie, pig);
+        ride_tick(game, lp, pig);
+        assert_eq!([position(lp, zombie).x, position(lp, zombie).z], [0.5; 2]);
+        mount(game, lp, zombie, boat);
+        assert_eq!(position(lp, zombie), Vec3::new(-0.5, 64.0, 0.5));
+        ride_tick(game, lp, boat);
+        assert_eq!([position(lp, zombie).x, position(lp, zombie).z], [4.5; 2]);
+    });
+}
+
+/// `ConversionType.SINGLE`: the new mob takes the old one's seat and place, and the first passenger waits where the old mob set it down.
+#[test]
+#[ignore = "daily"]
+fn a_mob_that_converts_while_riding_waits_for_its_ride_tick() {
+    floor(|game, lp| {
+        game.level_data.health_rules.difficulty = sunrise_world::food::Difficulty::Hard;
+        let pig = summon(game, lp, "pig", "", AT);
+        let villager = summon(game, lp, "villager", "", [2.5, 64.0, 2.5]);
+        let chicken = summon(game, lp, "chicken", "", [2.5, 64.0, 4.5]);
+        let killer = summon(game, lp, "zombie", "IsBaby:0b", [6.5, 64.0, 6.5]);
+        mount(game, lp, villager, pig);
+        mount(game, lp, chicken, villager);
+        ride_tick(game, lp, pig);
+        ride_tick(game, lp, villager);
+        let seat = position(lp, villager);
+        let key = entity_key(lp, villager.entity_id().unwrap()).unwrap();
+        let top = seat.y + f64::from(lp.common.lv.bodies.mobs.get(key).unwrap().height());
+        game.with_mob_synced(lp, key, |w| w.set_health(0.0));
+        let ids = [killer, villager].map(|t| t.entity_id().unwrap());
+        game.zombie_killed(lp, ids[0], ids[1]);
+        let riding = lp.common.lv.store.riding();
+        let pig_key = entity_key(lp, pig.entity_id().unwrap()).unwrap();
+        let converted = riding.passengers_of(ServerOccupant::Entity(pig_key))[0];
+        let converted_key = converted.entity_key().unwrap();
+        assert_ne!(converted_key, key, "the zombie villager took the seat");
+        let base = lp.common.lv.store.base(converted_key).unwrap();
+        assert_eq!(base.position(), seat);
+        assert!(rides(lp, chicken), "the chicken rides the zombie villager");
+        assert_eq!(position(lp, chicken), Vec3::new(seat.x, top, seat.z));
+    });
+}
