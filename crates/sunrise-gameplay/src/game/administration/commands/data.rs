@@ -395,7 +395,7 @@ impl crate::game::ServerGame<'_> {
         p: [i32; 3],
     ) -> Option<Tag> {
         if (lp.common.lv.world.block_entities).contains_key(&(p[0], p[1], p[2]))
-            || !crate::game::persist::holds_comparator_entity(
+            || !sunrise_gameplay_common::game::chunk_tick_registry::holds_comparator_entity(
                 &self.common.data_block_name(&lp.common, p),
             )
         {

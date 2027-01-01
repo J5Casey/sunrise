@@ -192,6 +192,11 @@ impl Cache {
                 hash_str(&mut hasher, json);
             }
         }
+        for (registry, from, to) in sunrise_core::registry_aliases::entries() {
+            for text in [registry, from, to] {
+                hash_str(&mut hasher, text);
+            }
+        }
         // The registry argument may be modified independently of facts.json.
         hasher.update((registry.len() as u64).to_le_bytes());
         let mut seen = sunrise_core::fast_hash::FxHashSet::default(); // LOOKUP

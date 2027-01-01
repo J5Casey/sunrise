@@ -280,6 +280,9 @@ pub(crate) mod recipe_book_variants_tests;
 #[path = "modding/rectangular_recipe_remainder_tests.rs"]
 pub(crate) mod rectangular_recipe_remainder_tests;
 #[cfg(test)]
+#[path = "world/registry_alias_tests.rs"]
+pub(crate) mod registry_alias_tests;
+#[cfg(test)]
 #[path = "world/runtime_levels_tests.rs"]
 pub(crate) mod runtime_levels_tests;
 #[cfg(test)]

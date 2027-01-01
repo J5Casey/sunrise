@@ -37,6 +37,16 @@ fn with_block_entity_type(block: &str, nbt: &mut sunrise_core::nbt::Compound) {
 }
 
 impl LevelAccess for GameLevel<'_> {
+    fn construct_entity(&mut self) -> Option<sunrise_world::level::NewEntity> {
+        let id = self.entity_ids.as_deref_mut()?;
+        *id += 1;
+        let made = sunrise_sim::save::Constructed::fresh();
+        Some(sunrise_world::level::NewEntity {
+            id: *id,
+            random: (made.random.state(), made.random.cached_gaussian()),
+            uuid: made.uuid,
+        })
+    }
     #[inline]
     fn infiniburn(&self) -> Option<&sunrise_world::level::data::BlockSet> {
         self.world.infiniburn.as_deref()
@@ -112,7 +122,7 @@ impl LevelAccess for GameLevel<'_> {
             if self.world.keeps_block_entity_at(b, key, old, state) {
                 return;
             }
-            self.discard_entity(pos, old);
+            self.discard_entity(pos, old, state);
         } else if !self.world.block_entities.stateful_entity(state.0)
             || self.world.block_entities.get(&key).is_some()
         {
@@ -1370,21 +1380,27 @@ impl LevelAccess for GameLevel<'_> {
     }
     #[inline]
     fn send_block_updated(&mut self, pos: BlockPos) {
-        if (self.client_side || self.tickets.block_ticking(pos.x >> 4, pos.z >> 4))
+        // `Level.setBlock` and `ChunkHolder.blockChanged` go by the chunk's own status, whatever the
+        // simulation distance.
+        let ticking = self.tickets.loaded_ticking(pos.x >> 4, pos.z >> 4);
+        if (self.client_side || ticking)
             && let Some(log) = &mut self.world.block_log
         {
             log.push((pos.x, pos.y, pos.z));
             self.world.pend_block_change((pos.x, pos.y, pos.z));
         }
-        // Vanilla's full chunk status, not the stricter simulation-ticket gate
-        // used by the existing network log above. Independent of log presence.
-        if !self.client_side && self.tickets.loaded_ticking(pos.x >> 4, pos.z >> 4) {
+        // Independent of log presence.
+        if !self.client_side && ticking {
             self.world.path_type_block_updated(pos);
         }
     }
     #[inline]
     fn is_loaded(&self, pos: BlockPos) -> bool {
         self.world.loaded(pos.x, pos.z)
+    }
+    fn load_chunk_at(&mut self, ticks: &mut Ticks, pos: BlockPos) {
+        // Refused while generation is paused or stopped: the update then reads an unloaded block.
+        let _ = self.native_load_chunk(ticks, [pos.x >> 4, pos.z >> 4]);
     }
     #[inline]
     fn min_y(&self) -> i32 {

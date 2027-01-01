@@ -9,6 +9,7 @@ use sunrise_sim::{
     },
     store::codec::{Provenance, RecordOrigin, SectionLedger},
 };
+use sunrise_world::datafix::{aliases::rename as rename_aliases, schema::Ty};
 
 /// A load tree without the branches `EntityType.canSpawn` refuses.
 pub struct StagedEntityTree(Tag);
@@ -191,6 +192,7 @@ impl crate::game::ServerGame<'_> {
 
     /// `saved` for one from the world's files.
     fn stage_tree(&self, mut tag: Tag, saved: bool) -> Option<StagedEntityTree> {
+        rename_aliases(Ty::EntityTree, &mut tag);
         if !self.retain_spawnable_entity_tree(&mut tag) {
             return None;
         }
