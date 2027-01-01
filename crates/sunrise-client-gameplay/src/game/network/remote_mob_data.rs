@@ -405,7 +405,7 @@ pub(in crate::game) fn apply(
                 m.extra.variant = by_id(ById::Clamp, *state, 4).unwrap_or_default();
             }
             // AbstractHorse.DATA_ID_FLAGS: eating 16 and standing 32, which `sync::client_tick` animates.
-            (s, slot::HORSE_FLAGS, Value::Byte(flags)) if equine::grazes(s) => {
+            (s, slot::HORSE_FLAGS, Value::Byte(flags)) if equine::is_equine(s) => {
                 equine::set_flags(m, *flags as u8);
             }
             // Zombie.DATA_DROWNED_CONVERSION_ID: the conversion's shaking.
@@ -1808,6 +1808,60 @@ pub mod tests {
             tick(&mut r);
         }
         assert!(r.mob.anim.v[tame::INTEREST] < 0.001);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn content_slime_receives_size_through_its_template_layout() {
+        let test = concat!(
+            module_path!(),
+            "::content_slime_receives_size_through_its_template_layout"
+        );
+        const CHILD: &str = "SUNRISE_TEST_CONTENT_SLIME_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let scratch = tempfile::tempdir().unwrap();
+            let name = sunrise_gameplay_common::game::test_fixtures::child_test_name(
+                test.split_once("::").unwrap().1,
+            );
+            let output = mod_api::testing::fresh_case_command(&name, CHILD, "size")
+                .current_dir(scratch.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success() && output.stdout.windows(9).any(|w| w == b"1 passed;"),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        const ID: &str = "ruby:slime";
+        mod_api::__private::resolve_entity_types(
+            vt::VANILLA_NAMES.iter().copied().chain([ID]),
+            |_| None,
+        )
+        .unwrap();
+        assert!(sunrise_sim::lan::track::register_templates([(
+            ID.into(),
+            "minecraft:slime".into(),
+            Default::default(),
+        )]));
+        sunrise_sim::minecart_types::bind_template_specs(
+            mod_api::__private::resolved_entity_type_key,
+        )
+        .unwrap();
+
+        let mut content_slime = fixture_mob("minecraft:slime");
+        let kind = std::sync::Arc::make_mut(&mut content_slime.kind);
+        kind.id = ID.into();
+        kind.type_key = mod_api::__private::resolved_entity_type_key(ID).unwrap();
+        let mut replica = Replica::new(content_slime);
+        assert_eq!(replica.mob.extra.size, 1);
+        receive(
+            &mut replica,
+            &[(super::slot::CUBE_SIZE, s::INT, Value::Int(4))],
+        );
+        assert_eq!(replica.mob.extra.size, 4);
     }
 
     #[test]

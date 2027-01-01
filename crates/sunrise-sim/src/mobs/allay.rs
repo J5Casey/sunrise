@@ -255,6 +255,7 @@ impl State {
 
 pub fn register(m: &mut Mob) {
     m.extra.allay = Some(Box::default());
+    super::animal_brain::init(m, 0);
     m.ai.mov.kind = MoveKind::Flying {
         max_turn: 20.0,
         hovers: true,
@@ -368,6 +369,40 @@ fn deposit(m: &mut Mob, cx: &Cx) -> Option<[f64; 3]> {
 /// `GoToWantedItem`: fly to the wanted drop.
 #[derive(Clone, Debug)]
 struct Fetch;
+
+/// `Allay.wantsToPickUp`: the held stack matches and the one-slot inventory
+/// has room. The pickup cooldown and delay belong to the pickup itself.
+pub fn wants_item(m: &Mob, stack: &ItemStack) -> bool {
+    m.extra
+        .main_hand_stack()
+        .is_some_and(|held| considers_item_equal(held, stack))
+        && m.extra
+            .allay
+            .as_ref()
+            .is_some_and(|st| st.room(stack, m.kind.inventory_stack_limit(stack)) > 0)
+}
+
+/// The entity remembered by the last item scan.
+pub fn wanted_item(m: &Mob) -> Option<mod_api::EntityId> {
+    Some(
+        super::animal_brain::mem_ref(m)?
+            .nearest_wanted_item
+            .get()?
+            .id(),
+    )
+}
+
+/// The wanted item's current or final position until the next item scan.
+pub fn wanted_position(m: &Mob, w: &MobWorld<'_>) -> Option<[f64; 3]> {
+    super::animal_brain::Tracker::Item {
+        drop: super::animal_brain::mem_ref(m)?
+            .nearest_wanted_item
+            .value()?,
+        eye: false,
+    }
+    .position(w)
+}
+
 impl Goal for Fetch {
     goal_clone!();
     #[inline]
@@ -375,12 +410,12 @@ impl Goal for Fetch {
         MOVE
     }
     #[inline]
-    fn can_use(&mut self, m: &mut Mob, _cx: &mut Cx) -> bool {
-        m.extra.point.is_some() && pickup_cooldown(m).is_none()
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        pickup_cooldown(m).is_none() && wanted_position(m, cx.w).is_some()
     }
     #[inline]
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if let Some(p) = m.extra.point
+        if let Some(p) = wanted_position(m, cx.w)
             && (m.ai.nav.is_done() || cx.base.tick_count.is_multiple_of(10))
         {
             m.nav_move_to(cx.base, cx.synced.read(), cx.w, p, 1.75);
@@ -398,7 +433,7 @@ impl Goal for Deliver {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        inventory(m).is_some() && m.extra.point.is_none() && deposit(m, cx).is_some()
+        inventory(m).is_some() && deposit(m, cx).is_some()
     }
     #[inline]
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -421,7 +456,7 @@ impl Goal for StayClose {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        m.extra.point.is_none()
+        wanted_position(m, cx.w).is_none()
             && deposit(m, cx).is_some_and(|p| {
                 let at = cx.base.position();
                 let d = (p[0] - at.x).powi(2) + (p[1] - at.y).powi(2) + (p[2] - at.z).powi(2);
@@ -432,7 +467,7 @@ impl Goal for StayClose {
     /// within a Manhattan block distance of 4 (`closeEnough`).
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        m.extra.point.is_none()
+        wanted_position(m, cx.w).is_none()
             && deposit(m, cx).is_some_and(|p| {
                 let at = cx.base.position().components();
                 (0..3)

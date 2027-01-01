@@ -398,7 +398,10 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let Some((pos, mut stand, uuid, random)) =
-            self.common.armor_stand_spawn(&lp.common, hit, stack)
+            self.common
+                .armor_stand_spawn(&lp.common, hit, stack, |room| {
+                    self.server_entity_in(lp, room)
+                })
         else {
             return false;
         };
@@ -1557,7 +1560,7 @@ impl crate::game::ServerGame<'_> {
             effects,
             |game, lp| {
                 if lp.common.lv.bodies.armor_stands.contains(key) {
-                    game.edit_server(lp).remove(key, RemovalReason::Killed);
+                    game.set_removed(lp, key, RemovalReason::Killed);
                     lp.common.lv.bodies.remove(Family::ArmorStand, key);
                     crate::game::record_departure!(lp.common.lv.dim(), id, TYPE_ID, None);
                 }

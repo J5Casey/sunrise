@@ -1,4 +1,4 @@
-//! Dropped items and experience orbs: their turns (`tick_item_body`, `tick_orb_body`, `tick_experience`), the stacks a destroyed container lets fall, and spawning and merging orbs.
+//! Dropped items and experience orbs: their turns (`tick_item_body`, `tick_orb_body`), the stacks a destroyed container lets fall, and spawning and merging orbs.
 use super::*;
 use crate::game::deflect::with_flag;
 use crate::game::server_side::lan_entities::advance_entity_id_counter;
@@ -555,7 +555,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|b| !b.is_removed())?
             .id
             .get();
-        self.edit_server(lp).remove(key, RemovalReason::Discarded);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         let item = lp.common.lv.bodies.items.remove(key)?;
         crate::game::record_departure!(lp.common.lv.dim(), id, "minecraft:item", Some(reason));
         self.native_entity_left(lp, id);
@@ -578,7 +578,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|b| !b.is_removed())?
             .id
             .get();
-        self.edit_server(lp).remove(key, RemovalReason::Discarded);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         let orb = lp.common.lv.bodies.orbs.remove(key)?;
         crate::game::record_departure!(
             lp.common.lv.dim(),
@@ -638,7 +638,6 @@ impl crate::game::ServerGame<'_> {
             .inflate(Vec3::new(1.0, 1.0, 1.0));
         let mut nearby = Vec::new();
         self.passive_entity_collisions_in(lp, reach, &mut nearby);
-        let vanilla = self.saved_refuses_damage(lp, id, "minecraft:lava", false);
         // Asked only on a burn tick: `hurtServer` refuses an invulnerable orb.
         let burn_tick = server && state.fire > 0 && state.fire % 20 == 0;
         // In lava `move_before_fall` skips the burn: the scan only spares mods the ask.
@@ -801,19 +800,24 @@ impl crate::game::ServerGame<'_> {
             }
         }
         state.vel = velocity;
-        let silent = self.entity_silent(lp, id);
-        let registry = self.common.pack.assets.registry;
-        let game_time = self.common.level_data.game_time;
-        let tags = server_world_items!(self);
-        let block_registries = &self.common.pack.block_registries;
-        let hooks = &self.common.damage_hooks;
-        let damage_tags = server_damage_tags!(self);
-        let clocks = self.common.ui.clocks.loot_values();
+        // applyEffectsFromBlocks on the server, after the move and before the drag.
+        let mut discarded = false;
+        if server && !tick.burnt_out {
+            self.commit_body_state(lp, key, &state, None);
+            discarded = self.orb_block_effects(lp, key, id, tick.movement)?;
+            // A hook killed it or took it out of the level: its tick stops here and the removal sweep takes it.
+            if !crate::game::entity_server::inside_live(lp, key) {
+                return Ok(());
+            }
+            let Some(base) = lp.common.lv.store.base(key) else {
+                return Ok(());
+            };
+            state = BodyState {
+                on_ground: state.on_ground,
+                ..BodyState::of(base)
+            };
+        }
         let side = server_game_side!(lp; self);
-        let pending_sounds = &mut self.server.pending_sounds;
-        let capture_active = self.server.audio_capture_active;
-        let store = &mut lp.common.lv.store;
-        let mut next_float = || store.random_mut(key).map_or(0.0, |r| r.next_float());
         let Some(orb) = lp.common.lv.bodies.orbs.get_mut(key) else {
             return Ok(());
         };
@@ -828,7 +832,7 @@ impl crate::game::ServerGame<'_> {
         let mut bubble_tops = Vec::new();
         let stays = orb.finish_tick(
             &mut orb_base,
-            &mut &mut lp.common.lv.world,
+            &lp.common.lv.world,
             (
                 self.common.collision,
                 self.common.res.facts(),
@@ -836,74 +840,15 @@ impl crate::game::ServerGame<'_> {
                 &side,
                 Some(&self.common.res.motion().blocks),
             ),
-            &self.common.res.motion().fluids,
             tick,
-            server,
-            sunrise_sim::entities::OrbLavaEffects {
-                bubble_tops: &mut bubble_tops,
-                next_float: &mut next_float,
-                on_sound: &mut |pos, pitch| {
-                    if capture_active {
-                        pending_sounds.push(sunrise_game_data::sound_source::ServerSound::new(
-                            "minecraft:entity.generic.burn",
-                            pos,
-                            0.4,
-                            pitch,
-                        ));
-                    }
-                },
-                invulnerable: &mut |world| {
-                    let source = sunrise_sim::health::HurtSource {
-                        damage_type: "minecraft:lava",
-                        causing: 0,
-                        direct: 0,
-                        position: None,
-                        direct_type: None,
-                    };
-                    sunrise_sim::health::DamageLevel::of(
-                        world,
-                        game_time,
-                        registry,
-                        Some(tags),
-                        Some(block_registries),
-                        hooks,
-                        damage_tags,
-                        &sunrise_sim::mobs::EmptyRides,
-                    )
-                    .with_clocks(clocks.clone())
-                    .no_push()
-                    .invulnerability_check(
-                        sunrise_sim::health::Hurting::Entity(
-                            id as i32,
-                            "minecraft:experience_orb",
-                            source,
-                        ),
-                        vanilla,
-                    )
-                },
-                silent: &mut || silent,
-            },
+            discarded,
+            &mut bubble_tops,
         );
         state.on_ground = orb.ground.on_ground;
         let (previous, bounds) = (orb.previous, orb.bounds_at(state.pos));
         self.commit_body_state(lp, key, &state, None);
         if server {
             self.sync_orb_fire(lp, key);
-            if !tick.burnt_out {
-                let movement = sunrise_sim::entities::Movement {
-                    from: previous,
-                    to: state.pos,
-                    wanted: Some(tick.movement.wanted),
-                };
-                let cells = match lp.common.lv.bodies.orbs.get(key) {
-                    Some(orb) => {
-                        self.awaiting_blocks_along(lp, &[movement], |at| orb.bounds_at(at))
-                    }
-                    None => Vec::new(),
-                };
-                self.press_blocks_inside(lp, cells)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
-            }
         }
         for top in bubble_tops {
             self.bubble_column_particles(lp, top);
@@ -919,6 +864,87 @@ impl crate::game::ServerGame<'_> {
             self.discard_orb_body(lp, key, "discarded");
         }
         Ok(())
+    }
+
+    /// `applyEffectsFromBlocks` for the orb `key` on the server: `checkInsideBlocks` through the shared walk over the move it just made (straight when `move` recorded none: a move blocked outright), `applyAndClear`, then the rain, the extinguish sound and the settling of its fire. True when a hurt discarded it (the orb's `hurtServer`); the caller removes it at the end of its tick.
+    fn orb_block_effects(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        id: u32,
+        movement: sunrise_sim::motion::BodyMove,
+    ) -> std::io::Result<bool> {
+        let (Some(base), Some(orb)) = (
+            lp.common.lv.store.base(key),
+            lp.common.lv.bodies.orbs.get(key),
+        ) else {
+            return Ok(false);
+        };
+        let sunrise_sim::motion::BodyMove { wanted, moved, .. } = movement;
+        let moved = moved.length_squared();
+        let recorded = moved > 1.0e-7 || wanted.length_squared() - moved < 1.0e-7;
+        let moves = [sunrise_sim::entities::Movement {
+            from: orb.previous,
+            to: base.position(),
+            wanted: recorded.then_some(wanted),
+        }];
+        let (previous_fire, fall_distance) = (base.fire_ticks, base.fall_distance);
+        let answer = orb.size_answer;
+        let bounds_at = |p| sunrise_sim::entities::ExperienceOrb::box_with(answer, p);
+        // The plates and tripwires on the way, pressed while the walk goes on and so before `applyAndClear`.
+        let cells = self.awaiting_blocks_along(lp, &moves, bounds_at);
+        self.press_blocks_inside(lp, cells)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        if !crate::game::entity_server::inside_live(lp, key) {
+            return Ok(false);
+        }
+        let mut effects = self.block_effects_walk(lp, (id, ORB), &moves, bounds_at, fall_distance);
+        let mut access = OrbInsideAccess {
+            game: self,
+            lp: &mut *lp,
+            key,
+            id,
+            discarded: false,
+        };
+        effects.apply_and_clear(&mut access);
+        let discarded = access.discarded;
+        let Some(base) = lp.common.lv.store.base(key).filter(|b| !b.is_removed()) else {
+            return Ok(discarded);
+        };
+        let (at, fire) = (base.position(), base.fire_ticks);
+        let top = bounds_at(at).max_position().y;
+        let fire = if fire > 0 && self.in_rain(lp, at, top) {
+            0
+        } else {
+            fire
+        };
+        if previous_fire > 0 && fire <= 0 {
+            // `playEntityOnFireExtinguishedSound` draws from the orb's own random.
+            let pitch = lp
+                .common
+                .lv
+                .store
+                .random_mut(key)
+                .map(sunrise_gameplay_common::game::powder_snow::extinguish_pitch);
+            if let Some(pitch) = pitch {
+                self.extinguish_sound_at([at.x, at.y, at.z], pitch);
+            }
+        }
+        let settled = if fire <= 0 && fire <= previous_fire {
+            0
+        } else {
+            fire
+        };
+        if lp
+            .common
+            .lv
+            .store
+            .base(key)
+            .is_some_and(|b| b.fire_ticks != settled)
+        {
+            self.set_store_fire_ticks(lp, key, settled);
+        }
+        Ok(discarded)
     }
 
     /// The authoritative impact of an orb's move, before the captured state's restitution.
@@ -1331,138 +1357,10 @@ impl crate::game::ServerGame<'_> {
         self.lan_add_joined(lp, key);
     }
 
-    /// The host player's orb pickup, `Player.aiStep`'s touch: the orbs' own turns run in the entity walk.
-    pub fn tick_experience(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
-        if lp.pl.xp_delay > 0 {
-            lp.pl.xp_delay -= 1;
-        }
-        let spectator = self.common.spectator(&lp.common);
-        let player = lp
-            .common
-            .pl
-            .player
-            .as_ref()
-            .filter(|p| !p.health.dead_or_dying() && !spectator);
-        // Player.aiStep: standing, the pickup area is the player's box
-        // inflated by (1, 0.5, 1); riding, the union with the vehicle's box
-        // inflated by (1, 0, 1).
-        let area = player.map(|p| {
-            let w = f64::from(p.dimensions.width) / 2.0;
-            let own = Aabb::new(
-                Vec3::new(p.position.x - w, p.position.y, p.position.z - w),
-                Vec3::new(
-                    p.position.x + w,
-                    p.position.y + f64::from(p.dimensions.height),
-                    p.position.z + w,
-                ),
-            );
-            match self.riding_box(lp) {
-                Some(vehicle) => own.union_bounds(vehicle).inflate(Vec3::new(1.0, 0.0, 1.0)),
-                None => own.inflate(Vec3::new(1.0, 0.5, 1.0)),
-            }
-        });
-        // ExperienceOrb.playerTouch takes nothing while takeXpDelay runs: one orb a tick.
-        let touched = area.filter(|_| lp.pl.xp_delay == 0).and_then(|area| {
-            let (min, max) = (area.min_position(), area.max_position());
-            orbs_in(lp, area).into_iter().find(|&key| {
-                lp.common.lv.store.base(key).is_some_and(|base| {
-                    let at = base.position();
-                    at.x + 0.25 > min.x
-                        && at.x - 0.25 < max.x
-                        && at.y + 0.5 > min.y
-                        && at.y < max.y
-                        && at.z + 0.25 > min.z
-                        && at.z - 0.25 < max.z
-                })
-            })
-        });
-        if let Some(key) = touched {
-            self.host_take_orb(lp, key);
-        }
-    }
-
-    /// `ExperienceOrb.playerTouch` for the host's player and orb `key`; false when a mod vetoed or removed it.
-    pub(in crate::game) fn host_take_orb(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        key: EntityKey,
-    ) -> bool {
-        let Some(orb_id) = lp.common.lv.store.base(key).map(|base| base.id.get()) else {
-            return false;
-        };
-        // On a server only (the guests' pass asks the same), and only when a mod hears it.
-        let server = self.common.is_logical_server()
-            || self.server.serving.is_some()
-            || self.common.options.dedicated.is_some();
-        if server
-            && mod_api::__private::listened(mod_api::HookId::PickupXp)
-            && let Some(epoch) = self.common.native_lifecycle.epoch()
-        {
-            let orb = mod_api::ExperienceOrbRef::new(mod_api::EntityRef::new(
-                epoch,
-                mod_api::EntityId::new(orb_id).expect("a live orb has a wire id"),
-                mod_api::Incarnation::ENTITY,
-            ));
-            let mut canceled = false;
-            let player = self.native_acting_id(lp);
-            let dimension = lp.common.lv.dim().id();
-            self.native_pickup_xp(lp, player, dimension, orb, &mut canceled);
-            if canceled {
-                return false;
-            }
-        }
-        // Callbacks can discard (mark) or kill (remove row), so check both slot and marks.
-        let live = |game: &Self, lp: &crate::game::server_side::ServerTurn| {
-            !game.server.held_out.contains(&orb_id)
-                && body_live(lp, key)
-                && game.resident_source_target_visible(
-                    lp,
-                    lp.common.lv.dim().key(),
-                    crate::game::commands::Target::Orb(orb_id),
-                )
-        };
-        if !live(self, lp) {
-            return false;
-        }
-        let Some(o) = lp.common.lv.bodies.orbs.get(key).cloned() else {
-            return false;
-        };
-        lp.pl.xp_delay = 2;
-        // ClientPacketListener.handleTakeItemEntity: every orb taken sounds at the orb, whether
-        // Mending took its points or not.
-        let mut r = random_source::create();
-        let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
-        let at = lp
-            .common
-            .lv
-            .store
-            .base(key)
-            .map_or([0.0; 3], |base| base.position().components());
-        self.server_play_sound("minecraft:entity.experience_orb.pickup", at, 0.1, pitch);
-        let value = o.value;
-        // ExperienceOrb.playerTouch repairs with the signed value, whatever it is.
-        let rest = self.mending(lp, value);
-        if rest > 0 {
-            self.give_experience_points(lp, rest);
-        }
-        if !live(self, lp) {
-            return false;
-        }
-        // A merged orb gives its value once per count and goes at zero.
-        match lp.common.lv.bodies.orbs.get_mut(key) {
-            Some(orb) if orb.count > 1 => orb.count -= 1,
-            Some(_) => {
-                self.remove_orb(lp, key);
-            }
-            None => {}
-        }
-        true
-    }
-
-    /// `ExperienceOrb.playerTouch` now, for the player in place (the host's own, or the guest
-    /// whose turn it is) and the resident orb `id`: what the pass does for the orb it takes,
-    /// whether or not the orb is in reach. False while `takeXpDelay` runs, for a player with no
-    /// body here, and when a mod vetoes the pickup through `pickup_xp`.
+    /// `ExperienceOrb.playerTouch` now, for the guest whose turn it is and the resident orb `id`:
+    /// what the pass does for the orb it takes, whether or not the orb is in reach. False while
+    /// `takeXpDelay` runs, outside a guest's turn, and when a mod vetoes the pickup through
+    /// `pickup_xp`.
     pub(in crate::game) fn native_touch_orb_now(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -1472,34 +1370,31 @@ impl crate::game::ServerGame<'_> {
         else {
             return false;
         };
-        // In a guest's turn, `xp_delay` is the guest's own `takeXpDelay`.
+        // `xp_delay` is the guest's own `takeXpDelay`.
         if lp.pl.xp_delay > 0 {
             return false;
         }
-        if let Some(conn) = self.server.players.actor_conn() {
-            let Some(host) = self.server.lan.as_ref() else {
-                return false;
-            };
-            let records = crate::game::server_side::players::ServerPlayersRef::new(
-                &self.server.players,
-                &lp.common.pl,
-                &lp.pl,
-            );
-            let Some(guest) = host.hub.guest_read(conn, &records) else {
-                return false;
-            };
-            let (collector, position, uuid, name) = (
-                guest.entity_id,
-                guest.position(),
-                guest.uuid,
-                guest.name.clone(),
-            );
-            return self.guest_take_orb(lp, conn, collector, position, uuid, &name, orb);
-        }
-        if lp.common.pl.player.is_none() {
+        let Some(conn) = self.server.players.actor_conn() else {
             return false;
-        }
-        self.host_take_orb(lp, orb)
+        };
+        let Some(host) = self.server.lan.as_ref() else {
+            return false;
+        };
+        let records = crate::game::server_side::players::ServerPlayersRef::new(
+            &self.server.players,
+            &lp.common.pl,
+            &lp.pl,
+        );
+        let Some(guest) = host.hub.guest_read(conn, &records) else {
+            return false;
+        };
+        let (collector, position, uuid, name) = (
+            guest.entity_id,
+            guest.position(),
+            guest.uuid,
+            guest.name.clone(),
+        );
+        self.guest_take_orb(lp, conn, collector, position, uuid, &name, orb)
     }
 
     /// `ServerLevel.addFreshEntity` of the item `id` that `push_item_entity`
@@ -1907,6 +1802,245 @@ impl crate::game::ServerGame<'_> {
     }
 }
 
+const ORB: &str = "minecraft:experience_orb";
+
+/// An experience orb in the middle of its tick, as the shared walk's `applyAndClear` sees it ([`mod_api::InsideEffects::apply_and_clear`]): its store row and body, read again after anything that runs hooks.
+struct OrbInsideAccess<'a, 'g> {
+    game: &'a mut crate::game::ServerGame<'g>,
+    lp: &'a mut crate::game::server_side::ServerTurn,
+    key: EntityKey,
+    id: u32,
+    /// Set once a hurt took its health to 0 (`discard`): the collector stops there.
+    discarded: bool,
+}
+
+impl OrbInsideAccess<'_, '_> {
+    /// Its base row, while it has one.
+    fn base(&self) -> Option<&EntityBase> {
+        self.lp
+            .common
+            .lv
+            .store
+            .base(self.key)
+            .filter(|b| !b.is_removed())
+    }
+    /// Writes its motion, which the store holds.
+    fn set_velocity(&mut self, velocity: Vec3) -> bool {
+        if self.base().is_none() {
+            return false;
+        }
+        self.game.put_body_velocity(self.lp, self.key, velocity);
+        true
+    }
+    /// Writes its fire ticks, which the store holds.
+    fn set_fire(&mut self, ticks: i32) {
+        if self.base().is_some_and(|b| b.fire_ticks != ticks) {
+            self.game.set_store_fire_ticks(self.lp, self.key, ticks);
+        }
+    }
+    /// The orb's `hurtServer`: refused when `isInvulnerableToBase` (as the mods' check answers it; a creative player behind the hurt gets past its `Invulnerable`), else the damage comes off its health and 0 discards it. True when the hurt went through.
+    fn hurt(
+        &mut self,
+        damage_type: &str,
+        amount: f32,
+        source: crate::game::entity_server::InsideHurtSource,
+    ) -> bool {
+        let Some(kind) = self.game.common.health_resources.damage.id(damage_type) else {
+            return false;
+        };
+        let creative = self.game.creative_source_of(&*self.lp, source.causing);
+        let vanilla = self
+            .game
+            .resident_item_or_orb_immune(&*self.lp, self.id, ORB, kind, creative);
+        let source = self.game.inside_hurt_source(&*self.lp, damage_type, source);
+        if self
+            .game
+            .native_nonliving_invulnerable(self.lp, self.id, ORB, source, vanilla)
+        {
+            return false;
+        }
+        // An orb out of the level takes no hurt.
+        if !crate::game::entity_server::inside_live(self.lp, self.key) {
+            return false;
+        }
+        let Some(orb) = self.lp.common.lv.bodies.orbs.get_mut(self.key) else {
+            return false;
+        };
+        if orb.hurt(amount) {
+            self.discarded = true;
+        }
+        true
+    }
+}
+
+impl mod_api::InsideEntityAccess for OrbInsideAccess<'_, '_> {
+    fn id(&self) -> u32 {
+        self.id
+    }
+    fn kind(&self) -> &str {
+        ORB
+    }
+    /// False once a hurt discarded it, or a hook in one of its writes killed it or took it out of the level ([`crate::game::entity_server::inside_live`]).
+    fn is_alive(&self) -> bool {
+        !self.discarded && crate::game::entity_server::inside_live(self.lp, self.key)
+    }
+    fn position(&self) -> [f64; 3] {
+        self.base().map_or([0.0; 3], |b| b.position().components())
+    }
+    fn bounding_box(&self) -> [[f64; 3]; 2] {
+        let orb = self.lp.common.lv.bodies.orbs.get(self.key);
+        self.base().zip(orb).map_or([[0.0; 3]; 2], |(b, orb)| {
+            let bounds = orb.bounds_at(b.position());
+            [
+                bounds.min_position().components(),
+                bounds.max_position().components(),
+            ]
+        })
+    }
+    fn delta_movement(&self) -> [f64; 3] {
+        self.base().map_or([0.0; 3], |b| b.velocity.components())
+    }
+    fn fire_ticks(&self) -> i32 {
+        self.base().map_or(0, |b| b.fire_ticks)
+    }
+    fn is_on_fire(&self) -> bool {
+        self.fire_ticks() > 0
+    }
+    fn fall_distance(&self) -> f64 {
+        self.base().map_or(0.0, |b| b.fall_distance)
+    }
+    fn block_state(&self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        self.game.inside_view_block_state(self.lp, pos)
+    }
+    fn push(&mut self, [x, y, z]: [f64; 3]) -> bool {
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let [vx, vy, vz] = self.delta_movement();
+        let velocity = Vec3::new(vx + x, vy + y, vz + z);
+        self.set_velocity(velocity)
+    }
+    fn set_delta_movement(&mut self, [x, y, z]: [f64; 3]) -> bool {
+        [x, y, z].iter().all(|v| v.is_finite()) && self.set_velocity(Vec3::new(x, y, z))
+    }
+    fn make_stuck_in_block(&mut self, [x, y, z]: [f64; 3]) -> bool {
+        if ![x, y, z].iter().all(|v| v.is_finite()) || self.base().is_none() {
+            return false;
+        }
+        let Some(orb) = self.lp.common.lv.bodies.orbs.get_mut(self.key) else {
+            return false;
+        };
+        orb.stuck = Vec3::new(x, y, z);
+        self.reset_fall_distance();
+        true
+    }
+    fn reset_fall_distance(&mut self) {
+        if self.base().is_none() {
+            return;
+        }
+        if let Some((mut actor, _)) = self.game.edit_server(self.lp).turn_view(self.key) {
+            actor.set_fall_distance(0.0);
+        }
+    }
+    fn set_remaining_fire_ticks(&mut self, ticks: i32) {
+        self.set_fire(ticks);
+    }
+    fn add_effect(&mut self, _: mod_api::EffectKey, _: i32, _: u8) -> bool {
+        false
+    }
+    fn hurt_with_source(
+        &mut self,
+        damage_type: &str,
+        amount: f32,
+        direct: Option<mod_api::EntityRef>,
+        causing: Option<mod_api::EntityRef>,
+    ) -> bool {
+        let target = super::commands::Target::Orb(self.id);
+        if !self.is_alive() {
+            return false;
+        }
+        let Some(source) = self.game.inside_view_hurt_source(
+            self.lp,
+            (self.id, target, self.position()),
+            (damage_type, amount),
+            direct,
+            causing,
+        ) else {
+            return false;
+        };
+        self.hurt(damage_type, amount, source)
+    }
+    /// Its `lavaHurt`: four damage, and the burn sound once `hurtServer` went through, unless the orb is silent, its pitch from the orb's own random.
+    fn lava_hurt(&mut self) -> bool {
+        if !self.is_alive() {
+            return false;
+        }
+        let (at, silent) = (self.position(), self.game.entity_silent(&*self.lp, self.id));
+        let landed = self.hurt("minecraft:lava", 4.0, Default::default());
+        if landed && !silent {
+            let pitch = self
+                .lp
+                .common
+                .lv
+                .store
+                .random_mut(self.key)
+                .map(crate::game::server_side::boats::lava_hurt_pitch);
+            if let Some(pitch) = pitch {
+                self.game.burn_sound(at, pitch);
+            }
+        }
+        landed
+    }
+    fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
+        self.game.inside_view_set_block(self.lp, pos, state)
+    }
+    fn destroy_block(&mut self, pos: [i32; 3], drop: bool) -> bool {
+        self.game.inside_view_destroy_block(self.lp, pos, drop)
+    }
+    /// Sunrise keeps no `ticksFrozen` for an orb, so powder snow's frost has nothing to count.
+    fn apply_effect(&mut self, effect: mod_api::InsideEffect) {
+        if self.base().is_none() {
+            return;
+        }
+        let mut fire = self.fire_ticks();
+        crate::game::entity_server::apply_fire_effect(effect, &mut fire, None);
+        self.set_fire(fire);
+    }
+    fn apply_builtin(&mut self, action: mod_api::__private::BuiltinInsideAction) {
+        use mod_api::__private::BuiltinInsideAction as Action;
+        use sunrise_core::position::BlockPos;
+        match action {
+            // `BaseFireBlock.entityInside`'s hurt.
+            Action::FireHurt(amount) => {
+                self.hurt("minecraft:in_fire", amount, Default::default());
+            }
+            Action::LavaHurt => {
+                self.lava_hurt();
+            }
+            // `PowderSnowBlock.entityInside`'s `runBefore(EXTINGUISH)`.
+            Action::PowderSnowMelt([x, y, z]) => {
+                if self.is_on_fire() && self.is_alive() {
+                    self.game
+                        .inside_melt_powder_snow(self.lp, self.id, [x, y, z]);
+                }
+            }
+            // `LayeredCauldronBlock.entityInside`'s `runBefore(EXTINGUISH)`: an orb's `mayInteract` is always true.
+            Action::LayeredCauldronExtinguish {
+                pos: [x, y, z],
+                state,
+            } => {
+                if self.is_on_fire() {
+                    self.game.cauldron_extinguish_at(
+                        self.lp,
+                        BlockPos::new(x, y, z),
+                        sunrise_world::registry::BlockStateId(state),
+                    );
+                }
+            }
+        }
+    }
+}
+
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::entity_common::EntityCommonGameExt1 as _;
@@ -1914,5 +2048,3 @@ use sunrise_gameplay_common::game::entity_common::EntityCommonGameExt1 as _;
 use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
-
-use sunrise_gameplay_common::game::native_hooks::ModGameExt1 as _;

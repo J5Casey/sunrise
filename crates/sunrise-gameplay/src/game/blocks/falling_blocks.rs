@@ -1,6 +1,9 @@
 //! Falling block entities (`FallingBlockEntity.tick`): the move (`fall_step`), its landing's end (`finish_falling_step`) and the drop (`drop_falling_block`).
+use super::nether_portal::FallingExit;
 use super::*;
 use crate::game::deflect::with_flag;
+use sunrise_core::position::BlockPos;
+use sunrise_gameplay_common::game::collider_rays::ColliderRays;
 use sunrise_sim::store::{
     base::{BaseFlags, EntityBase, RemovalReason, SHARED_FLAG_ON_FIRE},
     classes_generated::{EntityC, FallingBlockEntityC},
@@ -10,10 +13,193 @@ use sunrise_sim::store::{
     key::EntityKey,
     occupant::ServerOccupant,
 };
+use sunrise_world::world_ray::{RayBlockMode, RayFluidMode};
 
 /// `FallingBlockEntity.teleport`'s `fromOrToEnd`: the source and destination differ and one is the End.
 fn crosses_end(source: Dim, destination: Dim) -> bool {
     source != destination && (source == Dim::End || destination == Dim::End)
+}
+
+/// A falling block in the middle of its tick, as the shared walk's `applyAndClear` sees it ([`mod_api::InsideEffects::apply_and_clear`]): its ticked body `f`, its motion and where it is now.
+struct FallingInsideAccess<'a, 'g> {
+    game: &'a mut crate::game::ServerGame<'g>,
+    lp: &'a mut crate::game::server_side::ServerTurn,
+    key: EntityKey,
+    id: u32,
+    f: &'a mut FallingBlock,
+    velocity: &'a mut Vec3,
+    pos: Vec3,
+}
+
+impl FallingInsideAccess<'_, '_> {
+    /// `FallingBlockEntity.hurtServer`: marks it hurt (`markHurt`) unless `isInvulnerableToBase` refuses (a creative player behind the hurt gets past its `Invulnerable`), and answers false.
+    fn mark_hurt(
+        &mut self,
+        damage_type: &str,
+        source: crate::game::entity_server::InsideHurtSource,
+    ) {
+        let creative = self.game.creative_source_of(&*self.lp, source.causing);
+        // The store's flag, which loading, `/data` and the mods' `set_invulnerable` all write.
+        let flag = self
+            .lp
+            .common
+            .lv
+            .store
+            .base(self.key)
+            .is_some_and(|base| base.flags.contains(BaseFlags::INVULNERABLE));
+        let vanilla = self
+            .game
+            .refuses_damage_with((flag, 0), damage_type, creative);
+        let source = self.game.inside_hurt_source(&*self.lp, damage_type, source);
+        if !self.game.native_nonliving_invulnerable(
+            self.lp,
+            self.id,
+            "minecraft:falling_block",
+            source,
+            vanilla,
+        ) {
+            self.f.request_sync(SyncBits::VELOCITY);
+        }
+    }
+}
+
+impl mod_api::InsideEntityAccess for FallingInsideAccess<'_, '_> {
+    fn id(&self) -> u32 {
+        self.id
+    }
+    fn kind(&self) -> &str {
+        "minecraft:falling_block"
+    }
+    /// False once a hook in one of its writes killed it or took it out of the level ([`crate::game::entity_server::inside_live`]).
+    fn is_alive(&self) -> bool {
+        crate::game::entity_server::inside_live(self.lp, self.key)
+    }
+    fn position(&self) -> [f64; 3] {
+        self.pos.components()
+    }
+    fn bounding_box(&self) -> [[f64; 3]; 2] {
+        let bounds = self.f.bounds_at(self.pos);
+        [
+            bounds.min_position().components(),
+            bounds.max_position().components(),
+        ]
+    }
+    fn delta_movement(&self) -> [f64; 3] {
+        self.velocity.components()
+    }
+    fn fire_ticks(&self) -> i32 {
+        self.f.fire_ticks
+    }
+    fn is_on_fire(&self) -> bool {
+        self.f.fire_ticks > 0
+    }
+    fn fall_distance(&self) -> f64 {
+        self.f.fall_distance
+    }
+    fn block_state(&self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+        self.game.inside_view_block_state(self.lp, pos)
+    }
+    fn push(&mut self, [x, y, z]: [f64; 3]) -> bool {
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        *self.velocity = self.velocity.add_vector(Vec3::new(x, y, z));
+        true
+    }
+    fn set_delta_movement(&mut self, [x, y, z]: [f64; 3]) -> bool {
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        *self.velocity = Vec3::new(x, y, z);
+        true
+    }
+    fn make_stuck_in_block(&mut self, [x, y, z]: [f64; 3]) -> bool {
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        self.f.stuck = Vec3::new(x, y, z);
+        self.f.fall_distance = 0.0;
+        true
+    }
+    fn reset_fall_distance(&mut self) {
+        self.f.fall_distance = 0.0;
+    }
+    fn set_remaining_fire_ticks(&mut self, ticks: i32) {
+        self.f.fire_ticks = ticks;
+    }
+    fn add_effect(&mut self, _: mod_api::EffectKey, _: i32, _: u8) -> bool {
+        false
+    }
+    /// `FallingBlockEntity.hurtServer`: a hurt the checks let through marks it hurt, and the answer is always false.
+    fn hurt_with_source(
+        &mut self,
+        damage_type: &str,
+        amount: f32,
+        direct: Option<mod_api::EntityRef>,
+        causing: Option<mod_api::EntityRef>,
+    ) -> bool {
+        if !self.is_alive() {
+            return false;
+        }
+        let id = self.id;
+        if let Some(source) = self.game.inside_view_hurt_source(
+            self.lp,
+            (id, super::commands::Target::Falling(id), self.position()),
+            (damage_type, amount),
+            direct,
+            causing,
+        ) {
+            self.mark_hurt(damage_type, source);
+        }
+        false
+    }
+    /// Its `lavaHurt`: `hurtServer` answers false, so no burn sound.
+    fn lava_hurt(&mut self) -> bool {
+        if self.is_alive() {
+            self.mark_hurt("minecraft:lava", Default::default());
+        }
+        false
+    }
+    fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
+        self.game.inside_view_set_block(self.lp, pos, state)
+    }
+    fn destroy_block(&mut self, pos: [i32; 3], drop: bool) -> bool {
+        self.game.inside_view_destroy_block(self.lp, pos, drop)
+    }
+    /// Sunrise keeps no `ticksFrozen` for a falling block, so powder snow's frost has nothing to count.
+    fn apply_effect(&mut self, effect: mod_api::InsideEffect) {
+        crate::game::entity_server::apply_fire_effect(effect, &mut self.f.fire_ticks, None);
+    }
+    fn apply_builtin(&mut self, action: mod_api::__private::BuiltinInsideAction) {
+        use mod_api::__private::BuiltinInsideAction as Action;
+        match action {
+            // `BaseFireBlock.entityInside`'s hurt: `hurtServer` marks it hurt.
+            Action::FireHurt(_) => self.mark_hurt("minecraft:in_fire", Default::default()),
+            Action::LavaHurt => {
+                self.lava_hurt();
+            }
+            // `PowderSnowBlock.entityInside`'s `runBefore(EXTINGUISH)`.
+            Action::PowderSnowMelt([x, y, z]) => {
+                if self.f.fire_ticks > 0 && self.is_alive() {
+                    self.game
+                        .inside_melt_powder_snow(self.lp, self.id, [x, y, z]);
+                }
+            }
+            // `LayeredCauldronBlock.entityInside`'s `runBefore(EXTINGUISH)`: a falling block's `mayInteract` is always true.
+            Action::LayeredCauldronExtinguish {
+                pos: [x, y, z],
+                state,
+            } => {
+                if self.f.fire_ticks > 0 {
+                    self.game.cauldron_extinguish_at(
+                        self.lp,
+                        sunrise_core::position::BlockPos::new(x, y, z),
+                        sunrise_world::registry::BlockStateId(state),
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl crate::game::ServerGame<'_> {
@@ -147,7 +333,7 @@ impl crate::game::ServerGame<'_> {
             "minecraft:falling_block",
             Some("discarded")
         );
-        self.edit_server(lp).remove(key, RemovalReason::Discarded);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         lp.common.lv.bodies.remove(Family::Falling, key);
     }
 
@@ -165,11 +351,14 @@ impl crate::game::ServerGame<'_> {
                 self.drop_falling_block(lp, owner.state, at);
                 None
             }
-            FallStep::Landed(pos) => {
+            FallStep::Landed {
+                pos,
+                stuck_in_water,
+            } => {
                 let _span = sunrise_level::spans::guard("falling_landing");
-                self.finish_falling_block(lp, key, owner, pos)
+                self.finish_falling_block(lp, key, owner, pos, stuck_in_water)
             }
-            FallStep::Falling => unreachable!(),
+            FallStep::Falling | FallStep::Gateway(_) => unreachable!(),
         }
     }
 
@@ -193,7 +382,7 @@ impl crate::game::ServerGame<'_> {
         if self.common.res.facts().is_air(f.state) {
             return Ok(FallStep::Gone);
         }
-        if self.awaits_end_crossing(lp, root) {
+        if self.awaits_end_crossing(lp, root) || self.awaits_gateway_exit(lp, id) {
             return Ok(FallStep::Falling);
         }
         f.previous = from;
@@ -356,58 +545,69 @@ impl crate::game::ServerGame<'_> {
         if let Some(multiplier) = stuck {
             f.stuck = multiplier;
         }
-        // Lava or a lava cauldron: LAVA_IGNITE, `lavaHurt` (`markHurt`); then EXTINGUISH.
-        let fluids = &self.common.res.motion().fluids;
-        let in_lava = sunrise_sim::entities::lava_contacts(
-            from,
-            next,
-            recorded.then_some(wanted),
-            sunrise_sim::falling_block::bounds,
-            |p| sunrise_sim::entities::LavaCell::at(world, registry, fluids, p),
-        ) > 0;
-        let in_water = || {
-            sunrise_sim::entities::fluid_contacts(
-                from,
-                next,
-                recorded.then_some(wanted),
-                sunrise_sim::falling_block::bounds,
-                |p| {
-                    let water = sunrise_world::fluid::FluidKind::Water;
-                    sunrise_sim::entities::fluid_height(world, fluids, p, water)
-                },
-            ) > 0
-        };
+        // checkInsideBlocks through the shared walk, then applyAndClear: lava and lava cauldrons ignite it and mark it hurt, water and water or powder snow cauldrons put it out, and the mods' entity_inside parts see it.
         let previous_fire = f.fire_ticks;
-        let mut fire = previous_fire;
-        if in_lava {
-            fire = fire.max(300);
+        let moves = [sunrise_sim::entities::Movement {
+            from,
+            to: next,
+            wanted: recorded.then_some(wanted),
+        }];
+        let mut effects = self.block_effects_walk(
+            lp,
+            (id, "minecraft:falling_block"),
+            &moves,
+            |p| f.bounds_at(p),
+            f.fall_distance,
+        );
+        let mut access = FallingInsideAccess {
+            game: self,
+            lp: &mut *lp,
+            key,
+            id,
+            f: &mut *f,
+            velocity: &mut *velocity,
+            pos: next,
+        };
+        effects.apply_and_clear(&mut access);
+        let alive = mod_api::InsideEntityAccess::is_alive(&access);
+        // isInRain clears the fire; then the extinguish sound, and an unlit block settles at 0.
+        if f.fire_ticks > 0 && self.in_rain(lp, next, f.bounds_at(next).max_position().y) {
+            f.fire_ticks = 0;
         }
-        if fire > 0 && in_water() {
-            fire = 0;
-        }
-        if fire <= 0 && fire <= previous_fire {
-            fire = 0;
-        }
-        f.fire_ticks = fire;
-        // lavaHurt runs on the server alone; `isInvulnerableToBase` reads the saved `Invulnerable`.
-        if in_lava {
-            let vanilla = self.saved_refuses_damage(lp, id, "minecraft:lava", false);
-            if !self.refuses_lava_hurt(lp, id, "minecraft:falling_block", vanilla) {
-                f.request_sync(SyncBits::VELOCITY);
+        if previous_fire > 0 && f.fire_ticks <= 0 {
+            // `playEntityOnFireExtinguishedSound` draws from the block's own random, never another stream, as for an orb, boat or cart.
+            let pitch = lp
+                .common
+                .lv
+                .store
+                .random_mut(key)
+                .map(sunrise_gameplay_common::game::powder_snow::extinguish_pitch);
+            if let Some(pitch) = pitch {
+                self.extinguish_sound_at([next.x, next.y, next.z], pitch);
             }
+        }
+        if f.fire_ticks <= 0 && f.fire_ticks <= previous_fire {
+            f.fire_ticks = 0;
         }
         for pos in tops {
             self.bubble_column_particles(lp, pos);
         }
         self.entity_powder_snow_particles(lp, from, next, f.bounds_at(next), *velocity, false);
+        // A hook in its block effects killed it: `canUsePortal` and the landing's `isAlive()` let nothing more happen.
+        if !alive {
+            return Ok(FallStep::Falling);
+        }
         // FallingBlockEntity.tick handles its portal after the move's block effects; a crossing it records keeps the block falling in its level until the transfer drains.
-        let Some(destination) = self.falling_through_portal(lp, key, f) else {
-            return Ok(self.fall_landing(lp, f, velocity, next));
-        };
-        Ok(self.fall_crossing(lp, key, f, velocity, next, destination))
+        Ok(match self.falling_through_portal(lp, key, f) {
+            None => self.fall_landing(lp, f, velocity, next),
+            Some(FallingExit::Gateway(entry)) => FallStep::Gateway(entry),
+            Some(FallingExit::Level(destination)) => {
+                self.fall_crossing(lp, key, f, velocity, next, destination)
+            }
+        })
     }
 
-    /// `FallingBlockEntity.teleport`: only a crossing into or out of the End keeps the source's landing tick (`forceTickAfterTeleportToDuplicate`), run on a copy so the traveller stays whole for the arrival copy.
+    /// `FallingBlockEntity.teleport` into another level: the block ends its tick in the air; only a crossing into or out of the End keeps the source's landing tick (`forceTickAfterTeleportToDuplicate`), run on a copy so the traveller stays whole for the arrival copy.
     fn fall_crossing(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -440,8 +640,18 @@ impl crate::game::ServerGame<'_> {
             .any(|p| p.root == root && crosses_end(source, p.plan.dim))
     }
 
+    /// Whether the falling block `id` waits for a gateway's exit to load: it holds still, and lands where the exit puts it.
+    pub(in crate::game) fn awaits_gateway_exit(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        id: u32,
+    ) -> bool {
+        let waiting = &lp.lv.portal_states.gateway_arrivals;
+        waiting.iter().any(|arrival| arrival.traveller == id)
+    }
+
     /// The rest of `FallingBlockEntity.tick` after its portal: the drop out of the world, the landing decision and the air drag.
-    fn fall_landing(
+    pub(in crate::game) fn fall_landing(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         f: &mut FallingBlock,
@@ -450,7 +660,9 @@ impl crate::game::ServerGame<'_> {
     ) -> FallStep {
         let y = next.y.floor() as i32;
         let outside = y <= lp.common.lv.world.bottom_y() || y >= lp.common.lv.world.top_y();
-        if !f.ground.on_ground && (f.age > 100 && outside || f.age > 600) {
+        let water = self.concrete_in_water(lp, f, *velocity, next);
+        let landed = f.ground.on_ground || water.is_some();
+        if !landed && (f.age > 100 && outside || f.age > 600) {
             let entity_drops = self
                 .common
                 .ui
@@ -462,22 +674,87 @@ impl crate::game::ServerGame<'_> {
                 FallStep::Gone
             };
         }
-        if f.ground.on_ground {
-            let pos = [
-                next.x.floor() as i32,
-                next.y.floor() as i32,
-                next.z.floor() as i32,
-            ];
-            // On the ground, before the landing decision.
+        if landed {
+            let at = water.unwrap_or_else(|| BlockPos::containing(next));
+            let pos = [at.x, at.y, at.z];
+            // On the ground or in the water, before the landing decision.
             *velocity = velocity.multiply(Vec3::new(0.7, -0.5, 0.7));
             let at = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
             if &*self.common.res.facts().get(at).name != "minecraft:moving_piston" {
-                return FallStep::Landed(pos);
+                return FallStep::Landed {
+                    pos,
+                    stuck_in_water: water.is_some(),
+                };
             }
         }
         // Entity.scale(getAirDrag()): 0.98F, widened before it scales motion.
         *velocity = sunrise_sim::entity_rules::scale_air_drag(*velocity);
         FallStep::Falling
+    }
+
+    /// Where concrete powder that moved to `next` meets water: its own block, or, moving faster
+    /// than a block a tick, the first one its move crossed when that holds a water source.
+    fn concrete_in_water(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        f: &FallingBlock,
+        velocity: Vec3,
+        next: Vec3,
+    ) -> Option<BlockPos> {
+        let behaviours = self.common.res.behaviours();
+        if !behaviours.is_concrete_powder(f.state) {
+            return None;
+        }
+        let world = &lp.common.lv.world;
+        let fluids = &self.common.res.motion().fluids;
+        let water = |p: BlockPos| behaviours.holds_water(world.block(p.x, p.y, p.z));
+        let mut met = Some(BlockPos::containing(next)).filter(|p| water(*p));
+        if velocity.length_squared() > 1.0 {
+            let rays = ColliderRays {
+                scene: collisions::SceneCollisions {
+                    world,
+                    binding: self.common.collision,
+                    subject: Some(collisions::PowderSnowSubject {
+                        fall_distance: f.fall_distance,
+                        falling_block: true,
+                        ..Default::default()
+                    }),
+                },
+                context: CollisionContext::for_entity(
+                    CollisionEntity {
+                        identity: EntityIdentity(0),
+                        kind: sunrise_world::collision_context::EntityContextKind::Other,
+                        y: next.y,
+                        descending: false,
+                        main_hand: None,
+                    },
+                    false,
+                ),
+                clip_data: None,
+                report_unloaded: false,
+            };
+            let hit = sunrise_sim::motion::clip_world_with_fluids(
+                rays,
+                world,
+                f.previous,
+                next,
+                RayBlockMode::Collider,
+                RayFluidMode::SourceOnly,
+                4096,
+                || sunrise_sim::motion::FluidClip {
+                    states: fluids.states(),
+                    items: self.common.res.items(),
+                    shapes: &fluids.shapes,
+                },
+            );
+            if let Ok(hit) = hit
+                && !hit.miss
+                && water(hit.hit.block)
+            {
+                met = Some(hit.hit.block);
+            }
+        }
+        met
     }
 
     /// `Entity.spawnAtLocation`: an item entity where the block was.
@@ -511,7 +788,82 @@ mod tests {
         nether_portal::{PendingPortal, Plan},
         server_travel::TravelCause,
     };
-    use sunrise_core::position::BlockPos;
+
+    /// `Entity.<init>`'s UUID from `seed`, and its random after the draw.
+    fn made_from(seed: i64) -> ([i32; 4], u64) {
+        let mut random = sunrise_core::random::LegacyRandom::new(seed);
+        let uuid = sunrise_sim::save::insecure_uuid(&mut random);
+        (uuid, random.state())
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_falling_block_takes_its_seed_and_id_before_the_items_its_write_drops() {
+        use crate::game::native_entity_refs::tests::{
+            prepare_entity_ticking_neighborhood, with_game_at,
+        };
+        use sunrise_level::random_source::{record_seeds, replay_seeds, unique_seed};
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            game.with_turn(|game, lp| {
+                game.load_server_loot();
+                prepare_entity_ticking_neighborhood(
+                    game,
+                    lp,
+                    sunrise_core::position::ChunkPos::new(0, 0),
+                );
+                let cases = [
+                    ("minecraft:sand", "minecraft:torch"),
+                    ("minecraft:sand", "minecraft:sea_pickle"),
+                    ("minecraft:gravel", "minecraft:rail"),
+                    ("minecraft:gravel", "minecraft:white_carpet"),
+                ];
+                for (x, (falling, dependent)) in cases.into_iter().enumerate() {
+                    let registry = &game.pack.assets.registry;
+                    let falling = registry.default_state(falling).unwrap();
+                    let on_top = registry.default_state(dependent).unwrap();
+                    let at = BlockPos::new(x as i32 * 3, 100, 1);
+                    let world = &mut lp.common.lv.world;
+                    world.set(at.x, at.y, at.z, falling).unwrap();
+                    world.set(at.x, at.y + 1, at.z, on_top).unwrap();
+                    lp.common.lv.block_ticks.schedule_block(
+                        game.common.level_data.game_time,
+                        at,
+                        game.common.res.behaviours().block(falling),
+                        0,
+                        sunrise_core::ticks::TickPriority::Normal,
+                    );
+                    let before = game.server.next_entity;
+                    let (seeds, tape) = record_seeds(|| [unique_seed(), unique_seed()]);
+                    replay_seeds(tape.clone(), || {
+                        game.tick_scheduled(lp).unwrap();
+                        game.server_process_level_events(lp).unwrap();
+                    });
+                    assert!(tape.complete(), "{dependent}: two entities, two seeds");
+
+                    let store = &lp.common.lv.store;
+                    let made = |key| {
+                        let base = store.base(key).unwrap();
+                        let random = store.cold(key).unwrap().random.as_ref().unwrap();
+                        (base.id.get(), base.uuid, random.state())
+                    };
+                    let blocks = &lp.common.lv.bodies.falling;
+                    let (key, _) = blocks.iter().find(|(_, f)| f.start_pos == at).unwrap();
+                    let (uuid, state) = made_from(seeds[0]);
+                    assert_eq!(made(key), (before + 1, uuid, state), "under {dependent}");
+                    let items = &lp.common.lv.bodies.items;
+                    let mut dropped = items.iter().map(|(key, item)| (made(key), &item.stack));
+                    let ((id, uuid, _), stack) =
+                        dropped.find(|((id, ..), _)| *id > before).unwrap();
+                    assert_eq!(&*stack.item, dependent);
+                    assert_eq!(
+                        (id, uuid),
+                        (before + 2, made_from(seeds[1]).0),
+                        "{dependent}"
+                    );
+                }
+            });
+        });
+    }
 
     fn resting_sand(state: BlockStateId, at: Vec3) -> FallingBlock {
         let mut block = FallingBlock {
@@ -589,6 +941,55 @@ mod tests {
     #[ignore = "daily"]
     fn a_block_crossing_through_a_nether_portal_does_not_land_in_its_source() {
         assert_eq!(crossing_lands(Dim::Nether), (false, true));
+    }
+
+    /// Concrete powder off the ground lands in its own block's water, flowing or not, or at the
+    /// first source a move of over a block crossed; sand and dry powder keep falling.
+    #[test]
+    #[ignore = "daily"]
+    fn concrete_powder_lands_where_it_meets_water() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.with_turn(|game, lp| {
+                lp.common.lv.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+                );
+                let registry = game.pack.assets.registry;
+                let named = |name: &str| registry.default_state(name).unwrap();
+                let (powder, sand) = (
+                    named("minecraft:white_concrete_powder"),
+                    named("minecraft:sand"),
+                );
+                let water = named("minecraft:water");
+                let flowing = BlockStateId(water.0 + 2);
+                let at = |y: f64| Vec3::new(0.5, y, 0.5);
+                // The block, the water at y 64, the move's start, its end and its speed, and the landing.
+                for (state, pool, from, to, speed, lands) in [
+                    (powder, Some(water), 65.2, 64.7, -0.5, true),
+                    (powder, Some(flowing), 65.2, 64.7, -0.5, true),
+                    (powder, Some(water), 65.9, 63.7, -2.2, true),
+                    (powder, Some(flowing), 65.9, 63.7, -2.2, false),
+                    (powder, Some(water), 65.9, 65.2, -0.7, false),
+                    (powder, None, 65.2, 64.7, -0.5, false),
+                    (sand, Some(water), 65.2, 64.7, -0.5, false),
+                ] {
+                    let fill = pool.unwrap_or(named("minecraft:air"));
+                    lp.common.lv.world.set(0, 64, 0, fill).unwrap();
+                    let mut body = resting_sand(state, at(from));
+                    body.ground.on_ground = false;
+                    let mut velocity = Vec3::new(0.0, speed, 0.0);
+                    let step = game.fall_landing(lp, &mut body, &mut velocity, at(to));
+                    let landed = matches!(
+                        step,
+                        FallStep::Landed {
+                            pos: [0, 64, 0],
+                            stuck_in_water: true
+                        }
+                    );
+                    assert_eq!(landed, lands, "{state:?} over {pool:?} from {from} to {to}");
+                }
+            });
+        });
     }
 
     #[test]

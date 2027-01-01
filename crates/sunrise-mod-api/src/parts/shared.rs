@@ -112,6 +112,7 @@ pub struct PartRegistrar {
     pub(crate) custom_stat_owners: Vec<&'static str>,
     pub(crate) sound_events: Vec<SoundEventDeclaration>,
     pub(crate) mob_effects: Vec<MobEffectDeclaration>,
+    pub(crate) registry_aliases: Vec<mod_vocab::__private::RegistryAlias>,
     pub(crate) enchanting_table_offsets: Vec<[i32; 3]>,
     pub(crate) mod_id: &'static str,
     pub(crate) mod_index: usize,
@@ -164,6 +165,7 @@ pub struct PartRegistrar {
     pub(crate) chunk_generators: Vec<ChunkGeneratorInfo>,
     pub(crate) biome_sources: Vec<BiomeSourceInfo>,
     pub(crate) refused: Vec<String>,
+    pub(crate) failed_mods: Vec<String>,
 }
 
 impl PartRegistrar {
@@ -196,6 +198,7 @@ impl PartRegistrar {
             custom_stat_owners: Vec::new(),
             sound_events: Vec::new(),
             mob_effects: Vec::new(),
+            registry_aliases: Vec::new(),
             enchanting_table_offsets: Vec::new(),
             mod_id,
             mod_index: 0,
@@ -241,6 +244,7 @@ impl PartRegistrar {
             chunk_generators: Vec::new(),
             biome_sources: Vec::new(),
             refused: Vec::new(),
+            failed_mods: Vec::new(),
         }
     }
     /// `part`, of kind `kind`, for tag `tag`; none if it is refused.
@@ -355,6 +359,7 @@ pub(crate) fn register_all(
             for reason in registrar.refused[first_refusal..].iter().chain(&refusals) {
                 log::warn!("mod {} hook register refused: {reason}", registrar.mod_id);
             }
+            registrar.failed_mods.push(registrar.mod_id.to_owned());
             rollback(&mut registrar);
             continue;
         }
@@ -482,6 +487,7 @@ pub(crate) fn install_registrar(
         custom_stat_owners: registrar.custom_stat_owners,
         sound_events: registrar.sound_events,
         mob_effects: registrar.mob_effects,
+        registry_aliases: registrar.registry_aliases,
         enchanting_table_offsets: registrar.enchanting_table_offsets,
         keys: registrar.parts,
         tags: registrar.tags,
