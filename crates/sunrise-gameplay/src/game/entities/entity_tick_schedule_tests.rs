@@ -519,7 +519,6 @@ fn level_batches_keep_their_ordered_cuts_and_resume_interleaved_mobs() {
             "tick_chunk_map",
             "tick_block_events",
             "tick_lecterns",
-            "tick_maps",
             "marker_before_fishing",
             "marker_before_tridents",
             "marker_before_rockets",

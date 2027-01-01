@@ -683,7 +683,6 @@ impl crate::game::ClientGame<'_> {
                         state,
                         held.as_ref(),
                         split.then_some(UseBranch::ItemOn),
-                        true,
                     )
                 })
         } else {
@@ -751,7 +750,6 @@ impl crate::game::ClientGame<'_> {
                     state,
                     held.as_ref(),
                     Some(UseBranch::WithoutItem),
-                    true,
                 );
                 (result.unwrap_or(InteractionResult::Pass), changes)
             }

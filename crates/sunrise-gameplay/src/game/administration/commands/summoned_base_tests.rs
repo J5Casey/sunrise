@@ -149,7 +149,6 @@ fn a_portal_cooldown_counts_down_in_every_ticking_entity() {
                     game.begin_level_entity_walk(lp);
                     game.server.ticked_entities_through = u32::MAX;
                     game.tick_entities_walk(lp, true).unwrap();
-                    game.find_entity_portals(lp);
                 }
                 let (shown, saved) = shown_and_saved(game, lp, t);
                 assert_eq!(count(&shown), *left, "{kind} after three ticks");

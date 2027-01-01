@@ -339,47 +339,6 @@ fn saves_age(s: crate::mobs::Species) -> bool {
     s == Species::Tadpole || (ageable(s) && can_be_a_baby(s))
 }
 /// `LivingEntity` + `Mob` (+ `AgeableMob`, creeper and skeleton specifics).
-/// The mobs whose class extends vanilla's `Animal` (and so save `InLove`):
-/// not allays, villagers, golems, dolphins or fish.
-fn is_animal(id: &str) -> bool {
-    matches!(
-        id.strip_prefix("minecraft:").unwrap_or(id),
-        "pig"
-            | "cow"
-            | "mooshroom"
-            | "sheep"
-            | "chicken"
-            | "rabbit"
-            | "horse"
-            | "donkey"
-            | "mule"
-            | "zombie_horse"
-            | "skeleton_horse"
-            | "llama"
-            | "trader_llama"
-            | "goat"
-            | "panda"
-            | "polar_bear"
-            | "fox"
-            | "wolf"
-            | "cat"
-            | "ocelot"
-            | "parrot"
-            | "bee"
-            | "turtle"
-            | "armadillo"
-            | "frog"
-            | "axolotl"
-            | "hoglin"
-            | "strider"
-            | "camel"
-            | "camel_husk"
-            | "sniffer"
-            | "happy_ghast"
-            | "nautilus"
-            | "zombie_nautilus"
-    )
-}
 use crate::mobs::persistent_anger;
 /// The single player's UUID (`offline_uuid("Player")`): the entity the
 /// neutral mobs are angry at.
@@ -4304,7 +4263,8 @@ fn write_axolotl_memories(m: &Mob, map: &mut EntityTagWriter) {
     );
 }
 
-fn write_armadillo_memories(m: &Mob, map: &mut EntityTagWriter) {
+/// The memories with a codec that an armadillo's or a camel's brain may hold.
+fn write_animal_memories(m: &Mob, map: &mut EntityTagWriter) {
     // Brain.pack writes the registered memories that have a codec. Start from
     // those slots so old saves cannot keep a runtime-only memory through a load.
     map.remove_str("Brain");
@@ -4334,7 +4294,7 @@ fn write_armadillo_memories(m: &Mob, map: &mut EntityTagWriter) {
     );
 }
 
-pub(crate) fn restore_armadillo_memories(m: &mut Mob, tag: &Tag) {
+pub(crate) fn restore_animal_memories(m: &mut Mob, tag: &Tag) {
     let Some(b) = m.extra.animal_brain.as_deref_mut() else {
         return;
     };
@@ -4349,11 +4309,14 @@ pub(crate) fn restore_armadillo_memories(m: &mut Mob, tag: &Tag) {
         memory("minecraft:is_panicking"),
         boolean,
     );
-    unpack_brain_memory(
-        &mut b.mem.danger_detected_recently,
-        memory("minecraft:danger_detected_recently"),
-        boolean,
-    );
+    // Only the armadillo's brain registers it.
+    if b.kind == crate::mobs::animal_brain::Kind::Armadillo {
+        unpack_brain_memory(
+            &mut b.mem.danger_detected_recently,
+            memory("minecraft:danger_detected_recently"),
+            boolean,
+        );
+    }
     for (key, slot) in [
         (
             "minecraft:temptation_cooldown_ticks",
