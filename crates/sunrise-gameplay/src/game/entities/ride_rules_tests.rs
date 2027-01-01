@@ -148,6 +148,13 @@ fn every_rider_is_heard_mounting_and_getting_off() {
             let ((), heard) = ride_events(|| stop(game, lp, rider));
             assert_eq!(heard, [("minecraft:entity_dismount", AT)], "a {kind}");
         }
+        let stand = summon(game, lp, "armor_stand", "Tags:[killme]", [2.5, 64.0, 2.5]);
+        let ((), heard) = ride_events(|| mount(game, lp, stand, vehicle));
+        assert_eq!(heard, [("minecraft:entity_mount", AT)]);
+        let (killed, heard) =
+            ride_events(|| game.as_console(lp, |g, lp| g.run_command(lp, "kill @e[tag=killme]")));
+        assert!(killed);
+        assert_eq!(heard, [("minecraft:entity_dismount", AT)]);
     });
 }
 
