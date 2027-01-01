@@ -89,7 +89,8 @@ impl ServerGame<'_> {
         vehicle: u32,
         rider: u32,
     ) -> Option<Vec3> {
-        self.cart_dismount_point_from(lp, cart_row(lp, vehicle)?, self.mob_object(lp, rider)?)
+        let rider = self.mob_object(lp, rider)?;
+        self.cart_dismount_body(lp, vehicle, [rider.width(), rider.height()])
     }
 
     pub(in crate::game::server_side) fn cart_dismount_mob(
@@ -98,35 +99,25 @@ impl ServerGame<'_> {
         vehicle: u32,
         rider: &sunrise_sim::mobs::Mob,
     ) -> Option<Vec3> {
-        self.cart_dismount_point_from(lp, cart_row(lp, vehicle)?, rider)
+        self.cart_dismount_body(lp, vehicle, [rider.width(), rider.height()])
     }
 
-    /// The live tick snapshot may have moved beyond the cart's owning slot.
-    pub(in crate::game) fn cart_dismount_point_from(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-        cart: (&super::minecarts::Minecart, &EntityBase),
-        rider: &sunrise_sim::mobs::Mob,
-    ) -> Option<Vec3> {
-        Some(self.standing_cart_dismount(lp, cart, rider.width(), rider.height()))
-    }
-
-    /// Where cart `vehicle` lets a standing rider of `width` and `height` off.
-    pub(in crate::game::server_side) fn stand_cart_dismount(
+    /// Where cart `vehicle` lets a standing rider of width and height `size` off.
+    pub(in crate::game::server_side) fn cart_dismount_body(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         vehicle: u32,
-        [width, height]: [f32; 2],
+        size: [f32; 2],
     ) -> Option<Vec3> {
-        Some(self.standing_cart_dismount(lp, cart_row(lp, vehicle)?, width, height))
+        Some(self.cart_dismount_from(lp, cart_row(lp, vehicle)?, size))
     }
 
-    fn standing_cart_dismount(
+    /// The live tick snapshot may have moved beyond the cart's owning slot.
+    pub(in crate::game) fn cart_dismount_from(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         (cart, cart_base): (&super::minecarts::Minecart, &EntityBase),
-        width: f32,
-        height: f32,
+        [width, height]: [f32; 2],
     ) -> Vec3 {
         use sunrise_core::geometry::Aabb;
         let direction =

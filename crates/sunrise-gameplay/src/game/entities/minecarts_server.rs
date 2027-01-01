@@ -7,7 +7,7 @@ use sunrise_core::{
     geometry::{Aabb, Vec3, trig},
     mth,
     position::BlockPos,
-    random::{EntityRandom, RandomSource},
+    random::RandomSource,
 };
 use sunrise_game_data::scoreboard::pushable_by;
 use sunrise_gameplay_common::game::commands_common::Target;
@@ -17,7 +17,6 @@ use sunrise_gameplay_common::game::minecarts::CartType;
 use sunrise_gameplay_common::game::minecarts::Minecart;
 use sunrise_gameplay_common::game::minecarts::Rail;
 use sunrise_gameplay_common::game::minecarts::Shape;
-use sunrise_gameplay_common::game::minecarts::can_ride_cart;
 use sunrise_gameplay_common::game::minecarts::cart_key;
 use sunrise_gameplay_common::game::minecarts::cart_push_from;
 use sunrise_gameplay_common::game::minecarts::container_keep;
@@ -632,7 +631,7 @@ impl crate::game::ServerGame<'_> {
                     if self.mob_key_by_id(lp, rider).is_some() {
                         self.dismount_mob_from_cart(lp, rider, id, c);
                     } else {
-                        self.dismount_entity(lp, rider, id);
+                        self.dismount_entity(lp, rider, id, super::boarding::RideExit::Cart(c));
                     }
                 }
                 if c.hurt_time == 0 {
@@ -1766,7 +1765,6 @@ impl crate::game::ServerGame<'_> {
             let (mob_id, other) = (mob_base.id, mob_base.position());
             let species = m.species();
             let player = &*m.kind.id == "minecraft:player";
-            let cooldown = m.extra.boarding_cooldown;
             let passenger = lp
                 .common
                 .lv
@@ -1778,8 +1776,7 @@ impl crate::game::ServerGame<'_> {
                 if meet == MobMeet::Push {
                     continue;
                 }
-                if can_ride_cart(species, cooldown)
-                    && let Some(cart_eid) = lp.common.lv.store.base(key).map(|b| b.id)
+                if let Some(cart_eid) = lp.common.lv.store.base(key).map(|b| b.id)
                     && self
                         .start_riding_actor(
                             lp,
@@ -2641,7 +2638,9 @@ impl crate::game::ServerGame<'_> {
         }
         let position = self.ticked_position(lp, key, id);
         let bounds = c.bounds_at(position);
-        let mut velocity = cart_velocity(lp, key);
+        // The splash uses motion before the current pushes the cart.
+        let splash_velocity = cart_velocity(lp, key);
+        let mut velocity = splash_velocity;
         let (water, lava, _) = sunrise_sim::entities::update_entity_fluids(
             bounds,
             position,
@@ -2652,7 +2651,38 @@ impl crate::game::ServerGame<'_> {
             &self.common.loop_context,
         );
         self.put_body_velocity(lp, key, velocity);
-        c.in_water = water > 0.0;
+        if c.update_water_contact(water, first_tick) {
+            let silent = self.entity_silent(lp, id);
+            let mut sound = None;
+            if let Some(random) = lp.common.lv.store.random_mut(key) {
+                sunrise_sim::entities::water_splash_effect(
+                    position,
+                    splash_velocity,
+                    sunrise_gameplay_common::game::minecarts::WIDTH as f32,
+                    random,
+                    &mut |effect| {
+                        if let sunrise_sim::entities::ItemSplash::Sound { at, volume, pitch } =
+                            effect
+                        {
+                            sound = Some((at, volume, pitch));
+                        }
+                    },
+                );
+            }
+            if !silent && let Some((at, volume, pitch)) = sound {
+                self.server_apply_item_splash(sunrise_sim::entities::ItemSplash::Sound {
+                    at,
+                    volume,
+                    pitch,
+                });
+            }
+            self.entity_event_by(
+                lp,
+                "minecraft:splash",
+                position.components(),
+                Some(Target::Cart(id)),
+            );
+        }
         if c.in_water {
             c.fall_distance = 0.0;
         }

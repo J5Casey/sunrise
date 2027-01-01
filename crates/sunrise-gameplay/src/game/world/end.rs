@@ -134,8 +134,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|b| !b.is_removed())?
             .id
             .get();
-        self.unseat_passengers(lp, key);
-        self.edit_server(lp).remove(key, RemovalReason::Discarded);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         let eye = lp.common.lv.bodies.eyes.remove(key)?;
         crate::game::record_departure!(
             lp.common.lv.dim(),
@@ -1140,7 +1139,7 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// The End's entities a gateway takes, in store order: id, key, family, position, box, and whether it may use a portal now (items, mobs, empty vehicles, ender pearls).
+    /// The End's entities a gateway takes, in store order: id, key, family, position, box, and whether it may use a portal now (items, mobs, boats, minecarts, ender pearls).
     fn gateway_candidates(
         &self,
         lp: &crate::game::server_side::ServerTurn,
@@ -1153,39 +1152,29 @@ impl crate::game::ServerGame<'_> {
             };
             let (id, at) = (base.id.get(), base.position());
             let candidate = match family {
-                Family::Item => Some(([0.25, 0.25], true)),
+                Family::Item => Some([0.25, 0.25]),
                 Family::Mob => sunrise_sim::mobs::mob_read(&bodies.mobs, &lp.common.lv.store, key)
-                    .map(|m| {
-                        (
-                            [m.mob.width(), m.mob.height()],
-                            self.mob_portal_eligible(lp, m),
-                        )
-                    }),
-                Family::Boat => Some((
-                    [
-                        sunrise_gameplay_common::game::boats_common::WIDTH as f32,
-                        sunrise_gameplay_common::game::boats_common::HEIGHT as f32,
-                    ],
-                    self.vehicle_can_use_portal(lp, id),
-                )),
-                Family::Cart => Some((
-                    [
-                        super::minecarts::WIDTH as f32,
-                        super::minecarts::HEIGHT as f32,
-                    ],
-                    self.vehicle_can_use_portal(lp, id),
-                )),
+                    .map(|m| [m.mob.width(), m.mob.height()]),
+                Family::Boat => Some([
+                    sunrise_gameplay_common::game::boats_common::WIDTH as f32,
+                    sunrise_gameplay_common::game::boats_common::HEIGHT as f32,
+                ]),
+                Family::Cart => Some([
+                    super::minecarts::WIDTH as f32,
+                    super::minecarts::HEIGHT as f32,
+                ]),
                 Family::Projectile => bodies
                     .projectiles
                     .get(key)
                     .filter(|p| matches!(p.kind, ProjectileKind::EnderPearl))
                     .map(|p| {
                         let size = p.kind.size() as f32;
-                        ([size, size], true)
+                        [size, size]
                     }),
                 _ => None,
             };
-            if let Some((size, allowed)) = candidate {
+            if let Some(size) = candidate {
+                let allowed = self.can_use_portal(lp, key, base);
                 out.push((id, key, family, at, size, allowed));
             }
         }
@@ -1368,8 +1357,6 @@ use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameE
 use sunrise_gameplay_common::game::tables::WorldTablesExt as _;
 
 use sunrise_gameplay_common::game::GameGameExt1 as _;
-
-use sunrise_gameplay_common::game::block_props::BlockPropsGameExt2 as _;
 
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 

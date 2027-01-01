@@ -12,6 +12,7 @@
 //! only taking the row out of its list waits for the sweep.
 use super::commands::{Target, entity_key_of};
 use super::native_mob_refs::mob_key;
+use crate::game::server_side::boarding::RideExit;
 use crate::game::server_side::lan_entities::candidate_entity_id;
 use mod_api::{EntityRef, LevelWriteError, RemovalReason};
 use sunrise_core::geometry::Vec3;
@@ -22,7 +23,10 @@ use sunrise_gameplay_common::game::resident_memory;
 use sunrise_items::items::ItemStack;
 use sunrise_sim::entities::ItemEntity;
 use sunrise_sim::store::{
-    base::RemovalReason as StoreRemoval, entity_store::RuntimeBits, family::Family, key::EntityKey,
+    base::RemovalReason as StoreRemoval,
+    entity_store::{RemovedEntity, RuntimeBits},
+    family::Family,
+    key::EntityKey,
     occupant::ServerOccupant,
 };
 
@@ -313,16 +317,11 @@ impl crate::game::ServerGame<'_> {
         let Some(key) = mob_key(lp, id) else {
             return;
         };
-        let Some(position) = lp
-            .common
-            .lv
-            .store
-            .base(key)
-            .filter(|b| !b.is_removed() && lp.common.lv.bodies.mobs.contains(key))
-            .map(|b| b.position())
-        else {
+        if !lp.common.lv.bodies.mobs.contains(key)
+            || lp.common.lv.store.base(key).is_none_or(|b| b.is_removed())
+        {
             return;
-        };
+        }
         let target = Target::Mob(id);
         if resident_memory::is_removal_pending(&lp.common.lv.store, &lp.common.lv.persist, &target)
         {
@@ -333,7 +332,7 @@ impl crate::game::ServerGame<'_> {
         });
         self.set_living_credit(lp, key, None);
         self.dismount_mob(lp, id);
-        self.dismount_removed_passengers(lp, id, position.y);
+        self.unseat_passengers(lp, key);
         self.native_entity_left(lp, id);
         self.with_store_and_persist(lp, |edit, persist| {
             resident_memory::clear_removal_pending(edit, persist, &target, Some(key));
@@ -451,12 +450,29 @@ impl crate::game::ServerGame<'_> {
         let base = store.base(key).filter(|base| !base.is_removed())?;
         Some((base.id.get(), base.position().y))
     }
-    /// `Entity.setRemoved`'s `getPassengers().forEach(Entity::stopRiding)` for row `key`, called before the store drops it: the passengers get off in the vehicle's own turn, from its last height.
-    pub(in crate::game) fn unseat_passengers(
+    /// `Entity.setRemoved` for row `key`: a destroyed one ends its rides, then the store drops it.
+    pub(in crate::game) fn set_removed(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        reason: StoreRemoval,
+    ) -> Option<RemovedEntity> {
+        if reason.should_destroy() {
+            self.release_riding(lp, key);
+        }
+        self.edit_server(lp).remove(key, reason)
+    }
+    /// The riding half of `Entity.setRemoved` for a destroyed row: off its own vehicle, then every passenger off it.
+    pub(in crate::game) fn release_riding(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
     ) {
+        self.detach_rider(lp, ServerOccupant::Entity(key));
+        self.unseat_passengers(lp, key);
+    }
+    /// `Entity.setRemoved`'s `getPassengers().forEach(Entity::stopRiding)` for row `key`, called before the store drops it: the passengers get off in the vehicle's own turn, from its last height.
+    fn unseat_passengers(&mut self, lp: &mut crate::game::server_side::ServerTurn, key: EntityKey) {
         let Some((id, y)) = self.ridden_row(lp, key) else {
             return;
         };
@@ -471,18 +487,11 @@ impl crate::game::ServerGame<'_> {
                 .set_life_bits(key, RuntimeBits::DESTROYING);
             self.dismount_removed_passengers(lp, id, y);
         }
-        self.set_down_passengers(lp, key);
+        self.unlink_passengers(lp, key);
         self.server.ordered.invalidate_all();
     }
-    /// Sets down the mobs still aboard row `key` once every passenger was asked: the store takes their seat with the row, even from one whose dismount a mod canceled.
-    pub(in crate::game) fn set_down_passengers(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        key: EntityKey,
-    ) {
-        let Some((_, y)) = self.ridden_row(lp, key) else {
-            return;
-        };
+    /// Takes the entities still aboard row `key` off once every passenger was asked: one whose dismount a mod canceled loses its seat with the row and stays where it is.
+    fn unlink_passengers(&mut self, lp: &mut crate::game::server_side::ServerTurn, key: EntityKey) {
         let store = &lp.common.lv.store;
         let riders: Vec<u32> = store
             .riding()
@@ -491,7 +500,9 @@ impl crate::game::ServerGame<'_> {
             .filter_map(|rider| Some(store.base(rider.entity_key()?)?.id.get()))
             .collect();
         for rider in riders {
-            self.dismount_mob_with_cart(lp, rider, None, Some(y), true);
+            if let Some(rider) = self.mint_wire_actor(lp, rider) {
+                let _ = self.stop_riding_to(lp, rider, true, RideExit::Own);
+            }
         }
     }
     /// Removes `keys` from the store in one journaled edit; false when the level cannot be pinned.
@@ -504,7 +515,8 @@ impl crate::game::ServerGame<'_> {
             return true;
         }
         for &key in keys {
-            self.set_down_passengers(lp, key);
+            self.detach_rider(lp, ServerOccupant::Entity(key));
+            self.unlink_passengers(lp, key);
             if let Some(id) = lp.common.lv.store.base(key).map(|base| base.id.get()) {
                 self.release_living_departure(lp, key, id);
                 resident_memory::release_score_destroyed(

@@ -139,7 +139,7 @@ pub fn with_raid_omen_position(data: &mut PlayerData, pos: Option<[i32; 3]>) -> 
 fn read_saved(world: &Path, uuid: u128) -> Option<Tag> {
     let file = path(world, uuid);
     let mut tag = read_dat(&file).or_else(|| read_dat(&file.with_extension("dat_old")))?;
-    crate::save::adopt_horizon_player(&mut tag);
+    crate::save::adopt_player(&mut tag);
     Some(tag)
 }
 
@@ -847,7 +847,7 @@ fn migration_source(offline: OwnerFile, account: OwnerFile) -> Option<Tag> {
 
 /// The winning compound named after the account's `UUID` (`PlayerDataStorage.save`).
 fn migrated_tag(mut tag: Tag, new_ints: [i32; 4]) -> Tag {
-    crate::save::adopt_horizon_player(&mut tag);
+    crate::save::adopt_player(&mut tag);
     put(&mut tag, "UUID", uuid_tag(new_ints));
     tag
 }
@@ -2483,6 +2483,35 @@ mod tests {
             .count();
         assert_eq!(backups, 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_player_holding_an_aliased_item_loads_and_saves_its_entry() {
+        use sunrise_core::registry_aliases::{AliasRegistry, scope};
+        let dir = world("alias");
+        let mut g = holding(5, "demo:old_gem", 5);
+        g.record.inventory[0] =
+            Some(ItemStack::new("demo:old_gem", 5).with_potion("minecraft:luck"));
+        g.save_to(&dir);
+        let inventory = || {
+            let saved = read_dat(&path(&dir, 5)).unwrap();
+            sunrise_world::snbt_text::to_snbt(saved.get("Inventory").unwrap())
+        };
+        assert!(inventory().contains("demo:old_gem"));
+
+        let _aliases = scope(&[(AliasRegistry::Item, "demo:old_gem", "minecraft:diamond")]);
+        let mut g = guest();
+        g.uuid = 5;
+        assert!(g.load_from(&dir));
+        assert_eq!(
+            g.record.inventory[0],
+            Some(ItemStack::new("minecraft:diamond", 5).with_potion("minecraft:luck"))
+        );
+        g.save_to(&dir);
+        let saved = inventory();
+        assert!(saved.contains("minecraft:diamond"), "{saved}");
+        assert!(!saved.contains("demo:old_gem"), "{saved}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

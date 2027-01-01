@@ -237,6 +237,7 @@ sunrise-client cut_layout::game::server_side::commands::data::finalize_marker_te
 sunrise-client cut_layout::game::server_side::commands::data::finalize_marker_tests::a_summoned_mob_ignores_a_typed_finalize_marker lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::loot_table_tests::data_commands_on_an_unopened_loaded_chest_survive_a_save_and_reload lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::mod_block_entity_tests::actual_data_commands_preserve_same_mod_entity_runtime_state lib daily resources
+sunrise-client cut_layout::game::server_side::commands::data::mod_block_entity_tests::commands_load_invalid_item_rows_as_vanilla lib daily resources
 sunrise-client cut_layout::game::server_side::commands_server::data::modern_literal_tests::admitted_modern_literals_reach_actual_storage_as_typed_tags lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::orb_uuid_tests::saved_orb_uuid_comes_from_registered_identity_without_or_despite_raw lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::residency_tests::data_edits_keep_hit_cooldown_separate_from_saved_immunity lib daily resources
@@ -1992,7 +1993,9 @@ sunrise-client cut_layout::game::server_side::persist::tests::resident_other_and
 sunrise-client cut_layout::game::server_side::persist::trader_llama_discard_tests::a_trader_llama_leaves_the_level_in_the_tick_its_delay_runs_out lib daily resources
 sunrise-client-gameplay game::client_side::perspective::preview_tests::player_render_transform_uses_vanilla_avatar_scale lib daily resources
 sunrise-client cut_layout::game::server_side::piglin_admire_tests::piglin_admire_hit_keeps_baby_gold_and_cancels_adult_barter lib daily resources
+sunrise-client cut_layout::game::server_side::piglin_admire_tests::piglin_admire_hit_puts_away_what_blocks lib daily resources
 sunrise-client cut_layout::game::server_side::piglin_admire_tests::piglin_admire_preserves_components_on_death_and_finish lib daily resources
+sunrise-client cut_layout::game::server_side::piglin_admire_tests::piglin_admire_without_griefing_forgets_what_it_saw lib daily resources
 sunrise-client cut_layout::game::server_side::piglins::tests::a_throw_swings_the_off_hand_once lib daily resources
 sunrise-client cut_layout::game::piston_carry::tests::a_save_mid_move_keeps_the_carried_block_entity_and_a_bad_key_is_left_out lib daily resources
 sunrise-client cut_layout::game::server_side::piston_push_server::h255_mob_piston_ground_tests::a_stuck_arrow_whose_push_a_wall_stops_falls_when_nothing_holds_it lib daily resources

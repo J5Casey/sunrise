@@ -236,7 +236,7 @@ impl crate::game::ServerGame<'_> {
         if t != Target::Player {
             return Err(tr_error(
                 "commands.fetchprofile.no_profile",
-                &[self.target_name(lp, t)],
+                &[self.target_name_in_own_level(lp, t)],
             ));
         }
         // The player in place: a guest's own profile while their command runs.
@@ -325,13 +325,14 @@ impl crate::game::ServerGame<'_> {
                 &[self.target_name(lp, player)],
             ));
         }
-        // EntityType.clientTrackingRange: only a marker's is zero.
+        // EntityType.clientTrackingRange: a marker's is zero, and a mod's type may be.
         if let Some(t) = target
-            && self.target_type(lp, t) == "minecraft:marker"
+            && sunrise_sim::lan::track::settings_by_name(&self.target_type_in_own_level(lp, t)).0
+                == 0
         {
             return Err(tr_error(
                 "commands.spectate.cannot_spectate",
-                &[self.target_name(lp, t)],
+                &[self.target_name_in_own_level(lp, t)],
             ));
         }
         // A guest's camera is the hub's: the view moves in the guests' tick.
@@ -349,7 +350,7 @@ impl crate::game::ServerGame<'_> {
         }
         match target {
             Some(t) => {
-                let name = self.target_name(lp, t);
+                let name = self.target_name_in_own_level(lp, t);
                 self.feedback(
                     lp,
                     Text::translate("commands.spectate.success.started", &[name]),

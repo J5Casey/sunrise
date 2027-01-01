@@ -1873,8 +1873,11 @@ fn removing_a_vehicle_dismounts_general_and_mob_passengers_immediately_in_order(
                 "tnt_explodes",
                 sunrise_game_data::gamerules::Value::Bool(false),
             ));
-            game.load_tnt(
+            game.load_listed(
                 lp,
+                "minecraft:tnt",
+                None,
+                None,
                 Tag::Compound(
                     [
                         ("id".into(), Tag::String("minecraft:tnt".into())),
@@ -1895,8 +1898,8 @@ fn removing_a_vehicle_dismounts_general_and_mob_passengers_immediately_in_order(
                     ]
                     .into(),
                 ),
-                None,
-            );
+            )
+            .unwrap();
             let tnt_key = lp
                 .common
                 .lv

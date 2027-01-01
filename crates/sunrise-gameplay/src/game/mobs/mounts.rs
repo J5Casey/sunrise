@@ -1,6 +1,7 @@
 //! Riding horses, donkeys and mules: feeding (`handleEating`), saddles, armour and chests, mounting, the rider's control and jump bar (`LocalPlayer.aiStep`'s riding jump), positioning, dismounting, and the mount's health and jump bar on the HUD.
 use crate::game::ServerGame;
 use crate::game::server_side::actors::{ActorRef, Actors};
+use crate::game::server_side::boarding::RideExit;
 use crate::game::server_side::creatures_server::borrowed_tick::lend_mob_synced;
 use crate::game::server_side::ride_transitions::RideCause;
 use crate::game::server_side::server_facts::ServerFacts;
@@ -517,7 +518,9 @@ impl ServerGame<'_> {
         let silent = synced.silent();
         let mut chest_placed = false;
         let sound = if item == "minecraft:saddle" && tamed && !m.extra.saddled() {
+            // Equippable.equipOnTarget: setItemSlot, then setGuaranteedDrop.
             m.set_saddle(held.map(|s| ItemStack { count: 1, ..s }));
+            m.set_guaranteed_drop(sunrise_items::equipment::SADDLE);
             // Camel.getSaddleSound (the equip sound of a camel's saddle).
             Some(match species {
                 Species::Camel => "minecraft:entity.camel.saddle",
@@ -527,6 +530,8 @@ impl ServerGame<'_> {
         } else if wears_body && tamed && m.extra.body_id().is_none() {
             m.extra
                 .set_body_stack(held.map(|s| ItemStack { count: 1, ..s }));
+            // AbstractHorse.equipBodyArmor: setItemSlotAndDropWhenKilled.
+            m.set_guaranteed_drop(sunrise_items::equipment::BODY);
             Some("minecraft:entity.horse.armor")
         } else if item == "minecraft:chest"
             && matches!(species, Species::Donkey | Species::Mule)
@@ -626,6 +631,7 @@ impl ServerGame<'_> {
             let pos = base.position().components();
             if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
                 m.set_saddle(held.map(|s| ItemStack { count: 1, ..s }));
+                m.set_guaranteed_drop(sunrise_items::equipment::SADDLE);
             }
             self.server_play_sound(sound, at, 1.0, 1.0);
             self.consume_held(lp);
@@ -1168,26 +1174,8 @@ impl ServerGame<'_> {
                 let _ = self
                     .edit_server(lp)
                     .set_position(ServerOccupant::Entity(key), from);
-                if self.acting_rides(lp, mob) {
-                    self.leave_acting(lp);
-                }
-                for conn in self.guest_riders(lp, mob) {
-                    self.as_player(lp, conn, |g, lp| g.leave_acting(lp));
-                }
-                let riders: Vec<ActorRef> = self
-                    .level_occupant(lp, mob)
-                    .map(|v| {
-                        let store = &lp.common.lv.store;
-                        store
-                            .riding()
-                            .passengers_of(v)
-                            .iter()
-                            .filter_map(|p| Some(ActorRef::Entity(store.base(p.entity_key()?)?.id)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for rider in riders {
-                    let _ = self.stop_riding_actor(lp, rider, false);
+                if let Some(vehicle) = self.riding_wire_ref(lp, mob) {
+                    self.entity_eject_passengers(lp, vehicle);
                 }
                 if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
                     m.set_server_old_pos(moved.1);
@@ -1198,9 +1186,7 @@ impl ServerGame<'_> {
             }
             // `LivingEntity.stabAttack`: `target.stopRiding()`.
             MobEvent::StabDismount { target } => match target {
-                Who::Player => {
-                    self.leave_acting(lp);
-                }
+                Who::Player => self.stop_riding(lp),
                 Who::Mob(id) => {
                     if let Some(rider) = self.level_actor(lp, id) {
                         let _ = self.stop_riding_actor(lp, rider, false);
@@ -1212,15 +1198,13 @@ impl ServerGame<'_> {
                 let Some(rider) = self.level_actor(lp, mob) else {
                     return;
                 };
-                if self.stop_riding_actor(lp, rider, false) != Ok(true) {
+                if self.stop_riding_to(lp, rider, false, RideExit::Own) != Ok(true) {
                     return;
                 }
                 let Some(key) = self.mob_key_by_id(lp, mob) else {
                     return;
                 };
                 if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
-                    m.extra.boarding_cooldown =
-                        crate::game::server_side::boat_passengers::BOARDING_COOLDOWN;
                     m.extra.passenger = false;
                 }
                 if let Some(at) = at {
@@ -1246,10 +1230,7 @@ impl ServerGame<'_> {
         };
         // `Shulker.startRiding` puts its attach face back before the ride is decided.
         sunrise_sim::mobs::shulker::on_start_riding(r);
-        let (baby_piglin, cooldown) = (
-            r.species() == Species::Piglin && r.is_baby(),
-            r.extra.boarding_cooldown,
-        );
+        let baby_piglin = r.species() == Species::Piglin && r.is_baby();
         let Some(mut vehicle_at) = self.level_occupant(lp, vehicle) else {
             return false;
         };
@@ -1265,10 +1246,6 @@ impl ServerGame<'_> {
                 };
                 vehicle_at = next;
             }
-        }
-        // The boarding cooldown is the caller's half of the ride check.
-        if cooldown > 0 {
-            return false;
         }
         let (Some(rider_actor), Some(vehicle_actor)) = (
             self.level_actor(lp, rider),
@@ -1504,6 +1481,10 @@ impl Rider {
             poses: vec![(Pose::Standing, standing)],
             main_arm_left: false,
         }
+    }
+    /// The width and height of its first dismount pose, standing.
+    pub(in crate::game) fn standing_size(&self) -> [f32; 2] {
+        [self.width, self.poses[0].1.height]
     }
 }
 /// `Player.getDismountPoses`: standing, crouching, then crawling.

@@ -838,6 +838,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         defaults: BTreeMap::new(),
         sounds: BTreeMap::new(),
         tabs: vec![&tab],
+        aliases: &[],
     };
     let mut doc: J = serde_json::from_str(
         r#"{"schema":4,"item_features":{},"potion_features":{},"tabs":[{"id":"minecraft:search","title":"Search Items","type":"SEARCH","build":[],"search_metadata":[]}]}"#,
@@ -908,6 +909,7 @@ fn tab_plan<'a>(
         defaults: BTreeMap::new(),
         sounds: BTreeMap::new(),
         tabs,
+        aliases: &[],
     }
 }
 
