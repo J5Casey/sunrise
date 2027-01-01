@@ -449,35 +449,41 @@ impl crate::game::ServerGame<'_> {
         conn: u32,
         body: bool,
     ) {
-        let Some(moves) = self.guest_base_tick(lp, conn, body) else {
+        if !self.guest_base_tick(lp, conn, body) {
             return;
-        };
+        }
         self.guest_use_tick(lp, conn, body);
-        self.guest_ai_step(lp, conn, body, &moves);
+        self.guest_ai_step(lp, conn, body);
     }
     /// `LivingEntity.baseTick` for a guest: fire, air, the void, walls, the
-    /// world border and `tickEffects`. Returns the moves accepted since the
-    /// last tick, or None when the guest's body is gone.
+    /// world border and `tickEffects`. Returns false when the guest's body is
+    /// gone.
     fn guest_base_tick(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         conn: u32,
         body: bool,
-    ) -> Option<Vec<GuestMove>> {
-        let g = self.command_guest_read(lp, conn)?;
+    ) -> bool {
+        let Some(g) = self.command_guest_read(lp, conn) else {
+            return false;
+        };
         let id = g.entity_id as u32;
         let on_ground = g.body.body.on_ground();
         let (spectator, sleeping) = (g.spectator(), g.mode.is_sleeping());
         let (at, dimensions) = (g.position(), g.dimensions());
-        let (moves, from_ground) = self.server.lan.as_mut()?.hub.update_guest(conn, |g| {
-            let moves = std::mem::take(&mut g.moves);
-            let from_ground = if moves.is_empty() {
-                on_ground
-            } else {
-                g.moves_from_ground
-            };
-            (moves, from_ground)
-        })?;
+        let Some((first_start, from_ground)) = self.server.lan.as_mut().and_then(|lan| {
+            lan.hub.update_guest(conn, |g| {
+                let first_start = g.moves.first().map(|_| moves_start(&g.moves, Vec3::ZERO));
+                let from_ground = if g.moves.is_empty() {
+                    on_ground
+                } else {
+                    g.moves_from_ground
+                };
+                (first_start, from_ground)
+            })
+        }) else {
+            return false;
+        };
         if spectator {
             // ServerPlayer.doTick runs the player's whole tick for a spectator
             // too, unless its box touches an unloaded chunk
@@ -486,10 +492,10 @@ impl crate::game::ServerGame<'_> {
             if body {
                 self.as_player(lp, conn, |game, lp| game.tick_mob_effects(lp));
             }
-            return Some(moves);
+            return true;
         }
         let in_wall = !sleeping && self.in_wall(lp, conn, at, dimensions);
-        let (events, ticked) = self.as_player(lp, conn, |game, lp| {
+        let Some((events, ticked)) = self.as_player(lp, conn, |game, lp| {
             let leather_boots = super::super::worn_boots::leather_boots(&lp.common.pl.armor);
             let boat = game.riding_boat_fluid_box(lp);
             let swim_listener = game.has_swim_eligibility_listener();
@@ -551,7 +557,7 @@ impl crate::game::ServerGame<'_> {
                     settle_guest_hit!(lp; game, side, w, id);
                 }
             }
-            let start = moves_start(&moves, w.player.position);
+            let start = first_start.unwrap_or(w.player.position);
             let mut events = std::mem::take(&mut w.player.events);
             // `LivingEntity.baseTick` runs the equipment tick before location effects.
             game.tick_equipment_enchantments(lp, crate::game::commands::Target::Player, id);
@@ -575,20 +581,28 @@ impl crate::game::ServerGame<'_> {
             events.append(&mut player.events);
             game.record_guest_motion_combat(lp, &events);
             (events, Some(()))
-        })?;
+        }) else {
+            return false;
+        };
         self.guest_motion_events(lp, conn, at, events);
-        ticked.map(|()| moves)
+        ticked.is_some()
     }
-    /// `LivingEntity.aiStep` for a guest, with the block contacts along `moves`
-    /// and its travel, then what `Player.tick` and `ServerPlayer.doTick` do
-    /// after it.
+    /// `LivingEntity.aiStep` for a guest, with the block contacts along the
+    /// accepted moves and its travel, then what `Player.tick` and
+    /// `ServerPlayer.doTick` do after it.
     fn guest_ai_step(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         conn: u32,
         body: bool,
-        moves: &[GuestMove],
     ) {
+        // Take the moves after `guest_use_tick` so a teleport during it clears them.
+        let moves = self
+            .server
+            .lan
+            .as_mut()
+            .and_then(|lan| lan.hub.update_guest(conn, |g| std::mem::take(&mut g.moves)))
+            .unwrap_or_default();
         // The last move's fall stands in for the server's delta movement.
         let fell = moves.last().map_or(0.0, |m| m.delta[1]);
         self.guest_glide_tick(lp, conn, fell);
@@ -638,10 +652,10 @@ impl crate::game::ServerGame<'_> {
                 sum.add_vector(vector(accepted.delta))
             });
             // Entity.move's movementThisTick, using the actual accepted endpoints.
-            let start = moves_start(moves, w.player.position);
+            let start = moves_start(&moves, w.player.position);
             w.player.history.clear();
             let mut from = start;
-            for accepted in moves {
+            for accepted in &moves {
                 let to = vector(accepted.position);
                 w.player
                     .history

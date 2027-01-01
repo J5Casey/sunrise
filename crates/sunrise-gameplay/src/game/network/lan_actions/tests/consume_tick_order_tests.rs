@@ -5,6 +5,7 @@ use crate::game::native_guest_turn_tests::with_resident_guests;
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 use sunrise_items::items::ItemStack;
 use sunrise_level::effects::EffectInstance;
+use sunrise_sim::lan::guest::GuestMove;
 
 const GUEST: u32 = 12;
 /// How long food, milk and potions take.
@@ -19,6 +20,7 @@ struct State {
     using: bool,
     health: f32,
     absorption: f32,
+    position: [f64; 3],
     /// Each effect with its ticks left, by id.
     effects: Vec<(&'static str, i32)>,
 }
@@ -29,11 +31,14 @@ fn state(game: &mut Game<'_>, lp: &mut Turn) -> State {
         let list = &pl.potion_effects.list;
         let mut effects: Vec<_> = list.iter().map(|e| (e.id, e.duration)).collect();
         effects.sort_unstable();
-        let health = &pl.player.as_ref().unwrap().health;
+        let player = pl.player.as_ref().unwrap();
+        let health = &player.health;
+        let pos = player.position;
         State {
             using: pl.using.is_some(),
             health: health.health(),
             absorption: health.absorption(),
+            position: [pos.x, pos.y, pos.z],
             effects,
         }
     })
@@ -178,6 +183,59 @@ fn a_turtle_helmet_refreshes_after_the_milk_is_finished() {
                 assert!(!state.using);
                 assert_eq!(state.effects, [("water_breathing", 200)]);
             }
+        },
+    );
+}
+
+/// `Entity.teleportSetPosition` clears `movementThisTick`: moves before a chorus fruit teleport
+/// must not be walked by `applyEffectsFromBlocks` in `aiStep`.
+#[test]
+#[ignore = "daily"]
+fn a_chorus_fruit_teleport_drops_the_moves_before_it() {
+    let before = std::cell::Cell::new(None);
+    finish_use(
+        ItemStack::new("minecraft:chorus_fruit", 1),
+        |game, lp| {
+            let at = game
+                .as_player(lp, GUEST, |_, lp| {
+                    lp.common.pl.player.as_ref().unwrap().position
+                })
+                .unwrap();
+            before.set(Some([at.x, at.y, at.z]));
+            let [x, y, z] = [at.x, at.y, at.z].map(|v| v.floor() as i32);
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            for dx in -8..=8 {
+                for dz in -8..=8 {
+                    let _ = lp.common.lv.world.set(x + dx, y - 1, z + dz, stone);
+                }
+            }
+            let cactus = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:cactus")
+                .unwrap();
+            lp.common.lv.world.set(x + 1, y, z, cactus).unwrap();
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            hub.update_guest(GUEST, |guest| {
+                guest.moves.push(GuestMove {
+                    position: [at.x, at.y, at.z],
+                    delta: [-1.5, 0.0, 0.0],
+                    on_ground: true,
+                    sneaking: false,
+                });
+            })
+            .unwrap();
+        },
+        |[finished, _]| {
+            assert!(!finished.using);
+            assert_ne!(finished.position, before.get().unwrap());
+            assert_eq!(finished.health, 20.0);
         },
     );
 }
